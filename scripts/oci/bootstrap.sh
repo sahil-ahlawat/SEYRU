@@ -112,18 +112,25 @@ scp_via_stdin() {
 }
 
 echo "=== [1/2] Bootstrapping API VM ($API_ADMIN -> $API_DOMAIN) ==="
-ssh "$API_ADMIN" "SESSION_IP=\"\${SSH_CLIENT%% *}\"; sudo bash -s -- '$ACME_EMAIL' '$ENABLE_PUBLIC_SSH' '$SSH_ALLOW_CIDR' '$API_DOMAIN' '$TURN_DOMAIN' '$API_PUBKEY' '$CAP_HMAC_HEX' '$TURN_SECRET_HEX' '$ACME_SERVER' \"\$SESSION_IP\"" <<'EOF'
+# Transfer runtime secrets exclusively via SSH stdin into root-only tmpfs (never CLI arguments)
+printf 'CAP_SECRET=%s\nTURN_SECRET=%s\n' "$CAP_HMAC_HEX" "$TURN_SECRET_HEX" | \
+  ssh "$API_ADMIN" "sudo install -d -m 0700 -o root -g root /run/seyru-boot && sudo install -m 0600 -o root -g root /dev/stdin /run/seyru-boot/secrets.env"
+
+ssh "$API_ADMIN" "SESSION_IP=\"\${SSH_CLIENT%% *}\"; sudo bash -s -- '$ACME_EMAIL' '$ENABLE_PUBLIC_SSH' '$SSH_ALLOW_CIDR' '$API_DOMAIN' '$TURN_DOMAIN' '$API_PUBKEY' '$ACME_SERVER' \"\$SESSION_IP\"" <<'EOF'
 set -euo pipefail
+PROBE_FILE=""
+trap 'rm -rf /run/seyru-boot "${PROBE_FILE:-}"' EXIT
+[ -f /run/seyru-boot/secrets.env ] || { echo "Missing staged secrets on API VM" >&2; exit 1; }
+# shellcheck disable=SC1091
+source /run/seyru-boot/secrets.env
 EMAIL="$1"
 PUB_SSH="$2"
 ALLOW_CIDR="$3"
 API_DOM="$4"
 TURN_DOM="$5"
 DEPLOY_PUBKEY="$6"
-CAP_SECRET="$7"
-TURN_SECRET="$8"
-ACME_SRV="$9"
-ADMIN_IP="${10:-}"
+ACME_SRV="$7"
+ADMIN_IP="${8:-}"
 
 . /etc/os-release
 [ "${ID:-}" = "ubuntu" ] || { echo "Unsupported OS: ${ID:-unknown} (Ubuntu LTS required)" >&2; exit 1; }
@@ -244,7 +251,6 @@ NGXEOF
   PROBE_FILE="/var/www/certbot/.well-known/acme-challenge/seyru-probe-${PROBE_TOKEN}"
   printf '%s' "$PROBE_TOKEN" > "$PROBE_FILE"
   chmod 0644 "$PROBE_FILE"
-  trap 'rm -f "$PROBE_FILE"' EXIT
   LOCAL_GOT="$(curl -sf --resolve "${API_DOM}:80:127.0.0.1" "http://${API_DOM}/.well-known/acme-challenge/seyru-probe-${PROBE_TOKEN}")"
   [ "$LOCAL_GOT" = "$PROBE_TOKEN" ] || { echo "ERROR: Nginx ACME webroot local check failed" >&2; exit 1; }
   rm -f "$PROBE_FILE"
@@ -271,17 +277,24 @@ sed "s|seyruu-api\.varjiis\.com|${API_DOMAIN}|g" "$ROOT/infra/oci/nginx/seyruu-a
 ssh "$API_ADMIN" "sudo bash -c 'rm -f /etc/nginx/sites-enabled/default /etc/nginx/sites-enabled/seyru-acme-bootstrap.conf && ln -sf /etc/nginx/sites-available/seyruu-api.conf /etc/nginx/sites-enabled/seyruu-api.conf && nginx -t && systemctl daemon-reload && systemctl enable seyru-api && systemctl reload nginx && if [ -x /opt/seyru/current/seyru-server ]; then systemctl restart seyru-api; fi'"
 
 echo "=== [2/2] Bootstrapping TURN VM ($TURN_ADMIN -> $TURN_DOMAIN) ==="
-ssh "$TURN_ADMIN" "SESSION_IP=\"\${SSH_CLIENT%% *}\"; sudo bash -s -- '$ACME_EMAIL' '$ENABLE_PUBLIC_SSH' '$SSH_ALLOW_CIDR' '$TURN_DOMAIN' '$TURN_PUBKEY' '$TURN_SECRET_HEX' '$ACME_SERVER' '$TURN_PUBLIC_IP_OVERRIDE' \"\$SESSION_IP\"" <<'EOF'
+# Transfer TURN shared secret exclusively via SSH stdin into root-only tmpfs (never CLI arguments)
+printf 'TURN_SECRET=%s\n' "$TURN_SECRET_HEX" | \
+  ssh "$TURN_ADMIN" "sudo install -d -m 0700 -o root -g root /run/seyru-boot && sudo install -m 0600 -o root -g root /dev/stdin /run/seyru-boot/secrets.env"
+
+ssh "$TURN_ADMIN" "SESSION_IP=\"\${SSH_CLIENT%% *}\"; sudo bash -s -- '$ACME_EMAIL' '$ENABLE_PUBLIC_SSH' '$SSH_ALLOW_CIDR' '$TURN_DOMAIN' '$TURN_PUBKEY' '$ACME_SERVER' '$TURN_PUBLIC_IP_OVERRIDE' \"\$SESSION_IP\"" <<'EOF'
 set -euo pipefail
+trap 'rm -rf /run/seyru-boot' EXIT
+[ -f /run/seyru-boot/secrets.env ] || { echo "Missing staged secrets on TURN VM" >&2; exit 1; }
+# shellcheck disable=SC1091
+source /run/seyru-boot/secrets.env
 EMAIL="$1"
 PUB_SSH="$2"
 ALLOW_CIDR="$3"
 TURN_DOM="$4"
 DEPLOY_PUBKEY="$5"
-TURN_SECRET="$6"
-ACME_SRV="$7"
-PUB_IP_OVERRIDE="$8"
-ADMIN_IP="${9:-}"
+ACME_SRV="$6"
+PUB_IP_OVERRIDE="$7"
+ADMIN_IP="${8:-}"
 
 . /etc/os-release
 [ "${ID:-}" = "ubuntu" ] || { echo "Unsupported OS: ${ID:-unknown} (Ubuntu LTS required)" >&2; exit 1; }

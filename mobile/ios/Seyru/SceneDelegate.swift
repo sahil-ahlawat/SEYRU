@@ -1,24 +1,26 @@
 import UIKit
 
 /// Snapshot & capture cover manager (S02 / S03).
-final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
-    var window: UIWindow?
+@objc(SceneDelegate)
+public final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
+    @objc public var window: UIWindow?
     private static weak var coverWindow: UIView?
     private static var observersInstalled = false
 
-    func sceneWillResignActive(_ scene: UIScene) {
+    public func sceneWillResignActive(_ scene: UIScene) {
         Self.setPrivacyCoverVisible(true)
     }
 
-    func sceneDidEnterBackground(_ scene: UIScene) {
+    public func sceneDidEnterBackground(_ scene: UIScene) {
         Self.setPrivacyCoverVisible(true)
     }
 
-    func sceneDidBecomeActive(_ scene: UIScene) {
+    public func sceneDidBecomeActive(_ scene: UIScene) {
         Self.installCaptureObserversIfNeeded()
     }
 
-    static func installCover(on rootView: UIView) {
+    @objc(installCoverOn:)
+    public static func installCover(on rootView: UIView) {
         installCaptureObserversIfNeeded()
         if coverWindow != nil { return }
         let cover = UIView(frame: rootView.bounds)
@@ -51,7 +53,8 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         }
     }
 
-    static func setPrivacyCoverVisible(_ visible: Bool) {
+    @objc(setPrivacyCoverVisible:)
+    public static func setPrivacyCoverVisible(_ visible: Bool) {
         coverWindow?.isHidden = !visible
         coverWindow?.superview?.accessibilityElementsHidden = visible
     }

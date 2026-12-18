@@ -120,6 +120,8 @@ test('bootstrap.sh, nginx config, and verify.sh enforce ACME webroot order, SSH 
   assert.ok(boot.includes('10-seyru-hardening.conf'), 'Must win OpenSSH first-match precedence');
   assert.ok(boot.includes('SSH_RULE_ADDED'), 'Must guard against UFW SSH lockout');
   assert.ok(boot.includes('-o seyru -g seyru /var/lib/seyru'), 'Must grant seyru write access to DB/blob dir');
+  assert.equal(/bash -s --[^\n]*(CAP_HMAC_HEX|TURN_SECRET_HEX)/.test(boot), false, 'Secrets must never pass as CLI arguments');
+  assert.ok(boot.includes('/run/seyru-boot/secrets.env'), 'Secrets must transfer over SSH stdin');
 
   const acmeIdx = boot.indexOf('seyru-acme-bootstrap.conf');
   const certIdx = boot.indexOf('certbot certonly --webroot');
@@ -130,4 +132,12 @@ test('bootstrap.sh, nginx config, and verify.sh enforce ACME webroot order, SSH 
 
   const ver = fs.readFileSync(path.join(repoRoot, 'scripts', 'oci', 'verify.sh'), 'utf8');
   assert.ok(ver.includes('--pre-deploy') && ver.includes('--post-deploy'));
+});
+
+test('all GitHub Actions workflow pins match 40-hex SHAs with release tags and zero internal inconsistencies', () => {
+  const out = execFileSync('python3', [path.join(repoRoot, 'scripts', 'verify-action-pins.py')], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  });
+  assert.ok(out.includes('Offline workflow pin audit OK'));
 });

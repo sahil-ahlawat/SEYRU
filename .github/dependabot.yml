@@ -4,6 +4,11 @@ updates:
     directory: "/server"
     schedule:
       interval: "weekly"
+    ignore:
+      - dependency-name: "modernc.org/sqlite"
+        versions: [">= 1.47.0"]
+      - dependency-name: "github.com/coder/websocket"
+        versions: [">= 1.8.15"]
   - package-ecosystem: "npm"
     directory: "/mobile"
     schedule:
@@ -19,6 +24,12 @@ updates:
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
       - dependency-name: "@react-native/*"
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: "@react-native-community/*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@babel/*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "react-native-webrtc"
+        update-types: ["version-update:semver-major"]
       - dependency-name: "react"
         update-types: ["version-update:semver-major"]
       - dependency-name: "react-test-renderer"

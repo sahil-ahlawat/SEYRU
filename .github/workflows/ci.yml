@@ -42,6 +42,11 @@ jobs:
       - name: Run full CI verification
         run: bash scripts/ci-check.sh
 
+      - name: Verify pinned GitHub Actions SHAs against upstream tags
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/verify-action-pins.py --online
+
       - name: Validate Docker Compose & build server image
         run: |
           cp infra/.env.example infra/.env

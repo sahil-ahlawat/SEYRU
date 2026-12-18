@@ -3,11 +3,13 @@ import Foundation
 import PushKit
 
 /// CallKit + PushKit manager enforcing generic caller label pending authentication (B03 / S04).
+@objc(SeyruCallKitManager)
 public final class SeyruCallKitManager: NSObject, CXProviderDelegate, PKPushRegistryDelegate {
     private let provider: CXProvider
     private let controller = CXCallController()
     private var voipRegistry: PKPushRegistry?
 
+    @objc
     public override init() {
         let config = CXProviderConfiguration(localizedName: "Seyru")
         config.supportsVideo = true
@@ -19,6 +21,7 @@ public final class SeyruCallKitManager: NSObject, CXProviderDelegate, PKPushRegi
         self.provider.setDelegate(self, queue: nil)
     }
 
+    @objc
     public func registerVoipPush() {
         let registry = PKPushRegistry(queue: .main)
         registry.delegate = self

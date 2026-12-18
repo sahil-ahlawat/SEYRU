@@ -6,31 +6,61 @@ cd "$ROOT"
 GO_BIN="${GO_BIN:-$(command -v go || echo /usr/local/go/bin/go)}"
 export GOCACHE="${GOCACHE:-/tmp/gocache}"
 
-echo "=== [1/7] Kit & metadata validation ==="
+echo "=== [1/8] Kit & metadata validation ==="
 python3 tools/check.py
 
-echo "=== [2/7] Secret & credential scan ==="
+echo "=== [2/8] Secret & credential scan ==="
 bash scripts/secret-scan.sh
 
-echo "=== [3/7] Reference gate tests ==="
+echo "=== [3/8] Reference gate tests ==="
 node --test reference/gate.test.mjs
 
-echo "=== [4/7] Go vet, unit, crypto vector & API integration tests ==="
+echo "=== [4/8] Go vet, unit, crypto vector & API integration tests ==="
 GOTOOLCHAIN=local "$GO_BIN" -C server vet ./...
 GOTOOLCHAIN=local "$GO_BIN" -C server test ./...
 mkdir -p server/bin
 GOTOOLCHAIN=local "$GO_BIN" -C server build -o bin/seyru-server ./cmd/seyru-server
 
-echo "=== [5/7] Mobile TypeScript strict check, ESLint & Jest ==="
+echo "=== [5/8] Mobile TypeScript strict check, ESLint & Jest ==="
 npm --prefix mobile run typecheck
 npm --prefix mobile run lint
 npm --prefix mobile test
 
-echo "=== [6/7] Two-client E2E, load & OCI gate tests ==="
-node --test e2e/two_client_e2e_test.mjs e2e/load_soak_test.mjs e2e/deploy_gate_test.mjs
-bash -n scripts/oci/*.sh infra/oci/seyru-deploy-receiver.sh
+echo "=== [6/8] React Native production JS bundling (Android & iOS) ==="
+BUNDLE_TMP="$(mktemp -d /tmp/seyru-bundle-XXXXXX)"
+trap 'rm -rf "$BUNDLE_TMP"' EXIT
+(
+  cd mobile
+  mkdir -p "$BUNDLE_TMP/android-res" "$BUNDLE_TMP/ios-assets"
+  npx --no-install react-native bundle \
+    --platform android --dev false --entry-file index.js \
+    --bundle-output "$BUNDLE_TMP/index.android.bundle" \
+    --assets-dest "$BUNDLE_TMP/android-res" \
+    --max-workers 2 --reset-cache
+  npx --no-install react-native bundle \
+    --platform ios --dev false --entry-file index.js \
+    --bundle-output "$BUNDLE_TMP/main.jsbundle" \
+    --assets-dest "$BUNDLE_TMP/ios-assets" \
+    --max-workers 2
+)
+python3 - "$BUNDLE_TMP/index.android.bundle" "$BUNDLE_TMP/main.jsbundle" <<'PY'
+import pathlib, sys
+forbidden = ("Seyru (Synthetic", "SEYRU_CANARY_", "design/concepts", "seyru/reference")
+for p in sys.argv[1:]:
+    txt = pathlib.Path(p).read_text(encoding="utf-8", errors="ignore")
+    assert len(txt) > 10000, f"Bundle unexpectedly small: {p}"
+    for bad in forbidden:
+        assert bad not in txt, f"Forbidden production bundle artifact {bad!r} found in {p}"
+    print(f"Verified production bundle OK: {p} ({len(txt)} bytes)")
+PY
 
-echo "=== [7/7] Backup/restore, native bridge parity & Docker Compose checks ==="
+echo "=== [7/8] Two-client E2E, OCI gates & standalone isolated load benchmark ==="
+node --test e2e/two_client_e2e_test.mjs e2e/deploy_gate_test.mjs
+bash -n scripts/oci/*.sh infra/oci/seyru-deploy-receiver.sh
+echo "--- Running isolated load & latency benchmark ---"
+node --test e2e/load_soak_test.mjs
+
+echo "=== [8/8] Backup/restore, native bridge parity & Docker Compose checks ==="
 bash scripts/sbom-and-licenses.sh "$ROOT/release/sbom"
 python3 - <<'PY'
 import re, xml.etree.ElementTree as ET

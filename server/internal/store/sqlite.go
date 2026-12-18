@@ -117,38 +117,67 @@ type AggregateStats struct {
 	OldestExpiredLag int64 `json:"oldestExpiredLagSeconds"`
 }
 
+type memRateBucket struct {
+	tokens float64
+	lastMs int64
+}
+
 // SQLiteStore implements serialized-writer SQLite WAL persistence (B01/B02).
 type SQLiteStore struct {
-	db      *sql.DB
-	writeMu sync.Mutex
+	db          *sql.DB
+	writeMu     sync.Mutex
+	rateMu      sync.Mutex
+	rateBuckets map[string]*memRateBucket
 }
 
 func OpenSQLite(dbPath string) (*SQLiteStore, error) {
+	dsn := dbPath
 	if dbPath != ":memory:" {
 		if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
 			return nil, fmt.Errorf("mkdir db dir: %w", err)
 		}
+		// Apply per-connection PRAGMAs via modernc.org/sqlite DSN so pooled WAL readers share foreign_keys & timeouts.
+		dsn = fmt.Sprintf(
+			"file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)",
+			filepath.ToSlash(dbPath),
+		)
 	}
-	db, err := sql.Open("sqlite", dbPath)
+	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-
-	pragmas := []string{
-		"PRAGMA journal_mode=WAL;",
-		"PRAGMA foreign_keys=ON;",
-		"PRAGMA busy_timeout=5000;",
-		"PRAGMA synchronous=FULL;",
-	}
-	for _, p := range pragmas {
-		if _, err := db.Exec(p); err != nil {
-			_ = db.Close()
-			return nil, fmt.Errorf("apply %s: %w", p, err)
+	if dbPath == ":memory:" {
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+		for _, p := range []string{
+			"PRAGMA foreign_keys=ON;",
+			"PRAGMA busy_timeout=5000;",
+			"PRAGMA synchronous=NORMAL;",
+		} {
+			if _, err := db.Exec(p); err != nil {
+				_ = db.Close()
+				return nil, fmt.Errorf("apply %s: %w", p, err)
+			}
+		}
+	} else {
+		db.SetMaxOpenConns(8)
+		db.SetMaxIdleConns(4)
+		for _, p := range []string{
+			"PRAGMA journal_mode=WAL;",
+			"PRAGMA synchronous=NORMAL;",
+			"PRAGMA foreign_keys=ON;",
+			"PRAGMA busy_timeout=5000;",
+		} {
+			if _, err := db.Exec(p); err != nil {
+				_ = db.Close()
+				return nil, fmt.Errorf("apply %s: %w", p, err)
+			}
 		}
 	}
-	return &SQLiteStore{db: db}, nil
+	return &SQLiteStore{
+		db:          db,
+		rateBuckets: make(map[string]*memRateBucket, 256),
+	}, nil
 }
 
 func (s *SQLiteStore) Close() error {
@@ -186,45 +215,40 @@ func (s *SQLiteStore) ApplyMigrationSQL(ctx context.Context, version int, sqlTex
 	return tx.Commit()
 }
 
-func (s *SQLiteStore) CheckRateLimit(ctx context.Context, key string, capacity, refillPerSec float64, now time.Time) (bool, error) {
-	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return false, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	var tokens float64
-	var lastMs int64
+func (s *SQLiteStore) CheckRateLimit(_ context.Context, key string, capacity, refillPerSec float64, now time.Time) (bool, error) {
 	nowMs := now.UTC().UnixMilli()
-	err = tx.QueryRowContext(ctx, `SELECT tokens, updated_at_unix_ms FROM rate_buckets WHERE bucket_key = ?`, key).Scan(&tokens, &lastMs)
-	if errors.Is(err, sql.ErrNoRows) {
-		tokens = capacity
-		lastMs = nowMs
-	} else if err != nil {
-		return false, err
-	} else {
-		elapsed := float64(nowMs-lastMs) / 1000.0
-		if elapsed > 0 {
-			tokens += elapsed * refillPerSec
-			if tokens > capacity {
-				tokens = capacity
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
+
+	if len(s.rateBuckets) > 8192 {
+		cutoff := nowMs - 10*60_000
+		for k, b := range s.rateBuckets {
+			if b.lastMs < cutoff {
+				delete(s.rateBuckets, k)
 			}
 		}
 	}
 
-	if tokens < 1.0 {
-		_, _ = tx.ExecContext(ctx, `INSERT OR REPLACE INTO rate_buckets(bucket_key, tokens, updated_at_unix_ms) VALUES(?, ?, ?)`, key, tokens, nowMs)
-		_ = tx.Commit()
+	b, ok := s.rateBuckets[key]
+	if !ok {
+		b = &memRateBucket{tokens: capacity, lastMs: nowMs}
+		s.rateBuckets[key] = b
+	} else {
+		elapsed := float64(nowMs-b.lastMs) / 1000.0
+		if elapsed > 0 {
+			b.tokens += elapsed * refillPerSec
+			if b.tokens > capacity {
+				b.tokens = capacity
+			}
+		}
+		b.lastMs = nowMs
+	}
+
+	if b.tokens < 1.0 {
 		return false, nil
 	}
-	tokens -= 1.0
-	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO rate_buckets(bucket_key, tokens, updated_at_unix_ms) VALUES(?, ?, ?)`, key, tokens, nowMs); err != nil {
-		return false, err
-	}
-	return true, tx.Commit()
+	b.tokens -= 1.0
+	return true, nil
 }
 
 func (s *SQLiteStore) CreateRoute(ctx context.Context, r Route) error {

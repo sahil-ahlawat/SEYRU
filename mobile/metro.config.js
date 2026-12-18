@@ -3,7 +3,8 @@ const { getDefaultConfig, mergeConfig } = require('@react-native/metro-config');
 
 /**
  * Production Metro configuration.
- * Explicitly excludes seyru/reference, design/concepts, store, and test fixtures
+ * Explicitly watches mobile/ and shared design/ (for design/tokens.json) while
+ * excluding reference, design/concepts, store, e2e, server, release, and tests
  * from production application bundles per AGENTS.md.
  */
 const config = {
@@ -17,8 +18,9 @@ const config = {
       /.*[/\\]release[/\\].*/,
       /.*[/\\]__tests__[/\\].*/,
     ],
+    nodeModulesPaths: [path.resolve(__dirname, 'node_modules')],
   },
-  watchFolders: [path.resolve(__dirname)],
+  watchFolders: [path.resolve(__dirname), path.resolve(__dirname, '../design')],
 };
 
 module.exports = mergeConfig(getDefaultConfig(__dirname), config);

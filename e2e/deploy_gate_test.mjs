@@ -140,4 +140,9 @@ test('all GitHub Actions workflow pins match 40-hex SHAs with release tags and z
     encoding: 'utf8',
   });
   assert.ok(out.includes('Offline workflow pin audit OK'));
+
+  const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'mobile', 'package.json'), 'utf8'));
+  assert.equal(pkg.dependencies['react-native-svg'], '15.12.1', 'react-native-svg must stay pinned <= 15.12.1 for RN 0.76');
+  const depBot = fs.readFileSync(path.join(repoRoot, '.github', 'dependabot.yml'), 'utf8');
+  assert.ok(depBot.includes('react-native-svg') && depBot.includes('>= 15.13.0'));
 });

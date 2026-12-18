@@ -26,9 +26,6 @@
 - (void)applicationWillResignActive:(UIApplication *)application
 {
   [SceneDelegate setPrivacyCoverVisible:YES];
-  if ([[RCTAppDelegate class] instancesRespondToSelector:@selector(applicationWillResignActive:)]) {
-    [super applicationWillResignActive:application];
-  }
 }
 
 - (void)applicationDidEnterBackground:(UIApplication *)application

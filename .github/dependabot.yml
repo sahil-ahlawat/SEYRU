@@ -26,16 +26,32 @@ updates:
         update-types: ["version-update:semver-minor", "version-update:semver-major"]
       - dependency-name: "@react-native-community/*"
         update-types: ["version-update:semver-major"]
-      - dependency-name: "@babel/*"
-        update-types: ["version-update:semver-major"]
+      - dependency-name: "react-native-svg"
+        versions: [">= 15.13.0"]
+      - dependency-name: "react-native-safe-area-context"
+        versions: [">= 5.0.0"]
       - dependency-name: "react-native-webrtc"
+        versions: [">= 125.0.0"]
+      - dependency-name: "@babel/*"
         update-types: ["version-update:semver-major"]
       - dependency-name: "react"
         update-types: ["version-update:semver-major"]
       - dependency-name: "react-test-renderer"
         update-types: ["version-update:semver-major"]
-      - dependency-name: "typescript"
+      - dependency-name: "@types/react"
         update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/react-test-renderer"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "jest"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "babel-jest"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "ts-jest"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@types/jest"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "typescript"
+        versions: [">= 5.8.0"]
       - dependency-name: "eslint"
         update-types: ["version-update:semver-major"]
   - package-ecosystem: "github-actions"

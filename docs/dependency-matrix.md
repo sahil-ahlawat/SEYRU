@@ -12,7 +12,7 @@
 | Certbot / Coturn | Ubuntu LTS pkg | Ubuntu LTS pkg / `coturn:4.6.3-alpine` | `4.6.3` | https://github.com/coturn/coturn | Active | Unattended upgrades + `certbot.timer` deploy hooks |
 | Node.js | `20.20.2` | `20` LTS | `20.x` LTS | https://nodejs.org/ | Active LTS | Paired to React Native `0.76.x` |
 | React Native & `@react-native/*` | `0.76.6` | `0.76.9` | `0.89.1` | https://github.com/facebook/react-native | Supported | Upgraded to latest `0.76.x` patch; Dependabot grouped & major/minor ignored until intentional React 19 upgrade |
-| `react-native-svg` | `15.11.1` | `15.16.2` | `15.16.2` | https://github.com/software-mansion/react-native-svg | Active | Upgraded to latest 15.x |
+| `react-native-svg` | `15.11.1` | `15.12.1` | `15.16.2` | https://github.com/software-mansion/react-native-svg | Active | Pinned to `15.12.1` (`>=15.13` requires RN `0.78+` `ViewManagerWithGeneratedInterface`); blocked via Dependabot ignore |
 | `@babel/core`, `preset-env`, `runtime` | `7.26.0` | `7.29.20` | `8.1.8` (Node 22+) | https://babeljs.io/ | Active | Upgraded to latest Node 20-compatible 7.x |
 | `prettier` / `ts-jest` / `@types/react` | `3.4.2` / `29.2.5` / `18.3.18` | `3.10.3` / `29.4.15` / `18.3.33` | `3.10.3` / `29.4.15` / `19.3.x` | npm registry | Active | Upgraded cleanly for React 18 & Jest 29 |
 | Android `desugar_jdk_libs` / CameraX / Guava | `2.1.3` / `1.4.0` / `32.1.3-android` | `2.1.5` / `1.4.2` / `33.4.0-android` | Current Maven | Google Maven | Active | Upgraded in `mobile/android/app/build.gradle` |

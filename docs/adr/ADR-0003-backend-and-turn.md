@@ -14,10 +14,9 @@ Requirement B01–B03 defines a minimal V1 pilot infrastructure on a single publ
    - Capability-based route auth:
      - Owner management key (`Ed25519` public key stored per route; single-use challenge proof-of-possession `POST /v1/challenges` bound to `method + path + routeId + nonce + exp`).
      - Scoped 256-bit bearer capabilities (`write`, `read`, `push`, `blob_upload`, `blob_download`, `blob_delete`, `report_status`) stored as HMAC-SHA256 keyed digests and compared via `subtle.ConstantTimeCompare`.
-2. **Storage (`SQLite WAL`):**
-   - Pure-Go or CGO SQLite driver configured with `PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA synchronous=FULL;`.
-   - Single serialized writer queue/mutex (`MaxOpenConns(1)` for writes, concurrent readers on WAL) to avoid `SQLITE_BUSY` under load.
-   - Ciphertext media blobs written to `BLOB_DIR` outside webroot using unpredictable UUIDv4 internal paths, atomic temp-file + `os.Rename`, symlink/path-traversal rejection, and 1-minute expiry sweeper + synchronous expiry enforcement on read.
+2. **Storage & Delivery (`SQLite WAL` + `/v1/mux`):**
+   - Pure-Go SQLite driver configured with `journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5000`, `synchronous=FULL` (default preserving ACK/receipt power-loss durability), `wal_autocheckpoint=1000`, `journal_size_limit=16MiB`, and `4 open / 2 idle / -4096 KiB` pool (or optional `1W+2R / -2048 KiB` split pool) under `GOMEMLIMIT=384MiB`.
+   - Foreground devices open one multiplexed `/v1/mux` WebSocket (`seyru-mux-v1`) with coalesced dirty-route catchup (`100 rows / 512 KiB` pages), fair round-robin scheduling, and live Maximum/`liveOnly` RAM-only forwarding before any SQLite or push path.
 3. **Calling (`coturn`):**
    - Separate `coturn` process using `use-auth-secret` HMAC-SHA1 time-limited TURN credentials issued by `POST /v1/turn` (30–120s TTL, rate-limited).
    - `coturn` configured with `denied-peer-ip` rules blocking loopback (`127.0.0.0/8`, `::1`), RFC1918 private networks (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), link-local/cloud metadata (`169.254.0.0/16`, `fe80::/10`), and multicast ranges.

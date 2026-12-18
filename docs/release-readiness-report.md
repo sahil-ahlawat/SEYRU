@@ -12,9 +12,9 @@
 | Mobile UI & Trust Boundary (`mobile/src/`) | Yes | Yes (`tsc`, `eslint`, `jest`) | Blocked (no physical devices/AVD/iOS Sim) | No | Blocked |
 | Android Native Security (`mobile/android/`, Kotlin) | Yes | Partial (FSM & manifest written; Gradle build blocked by missing Android SDK/NDK) | Blocked | No | Blocked |
 | iOS Native Security (`mobile/ios/`, Swift) | Yes | Blocked (requires macOS + Xcode 26+) | Blocked | No | Blocked |
-| Go Relay Gateway & SQLite WAL (`server/`) | Yes | Yes (`go vet`, `go test`, `go build`, `e2e/`) | N/A (server verified via localhost two-client E2E) | No | Pending deployment secrets & TLS domain |
+| Go Relay Gateway & SQLite WAL (`server/`) | Yes | Yes (`go test -race`, `go build`, `e2e/`, `scale_benchmark.mjs` up to 1,000 devices) | N/A (server verified via synthetic localhost E2E & `/v1/mux` scale suite) | No | Pending live VM bootstrap, FCM/APNs creds & Nginx TLS verification |
 | Protocol & Media Crypto (`server/internal/crypto/`, ADR-0002) | Yes | Yes (RFC 7748/5869/8032 vectors + Double Ratchet + chunk AEAD) | Blocked (native `libsignal` device interop) | No | Blocked (AGPL-3.0 / commercial review) |
-| Calling (`mobile/src/calls/`, `infra/coturn/`, CallKit/Telecom) | Yes | Partial (relay-only policy & TURN issuance tested) | Blocked (real Wi-Fi/cellular/TURN media) | No | Blocked |
+| Calling (`mobile/src/calls/`, `infra/coturn/`, CallKit/Telecom) | Yes | Partial (adaptive 360p/Opus-DTX, relay-only SDP/ICE, TURN issuance & gated Standard P2P tested) | Blocked (real Wi-Fi/cellular/TURN media) | No | Blocked |
 | Safety, Moderation & Ops (`docs/runbooks/`, `scripts/`) | Yes | Yes (admin isolation, report lifecycle, backup/restore) | N/A | No | Blocked (staffed safety desk & legal operator) |
 | Store Assets, Web Pages & Screenshots (`store/`, `tools/`) | Yes | Yes (`tools/check.py` baseline passes; `tools/pages.py` tested) | Blocked (real screenshots require AVD/Sim) | No | Blocked (`--release` gate) |
 

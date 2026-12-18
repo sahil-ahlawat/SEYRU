@@ -29,12 +29,14 @@ flowchart LR
     end
 
     DeviceA -- "TLS 1.3 + E2EE Envelope (<=64KiB)" --> API
-    API -- "WSS Encrypted Delivery" --> DeviceB
+    API -- "WSS /v1/mux Delivery (1 Socket/Device)" --> DeviceB
     DeviceA -- "Encrypted Chunks (<=25MiB)" --> BLB
     BLB -- "Scoped Download" --> DeviceB
-    API -- "Wake Hint (No Names/Text)" --> PSH
-    WRA <-- "Relayed SRTP" --> TRN <-- "Relayed SRTP" --> WRB
+    API -- "Generic FCM/APNs Wake (No PII)" --> PSH
+    WRA <-- "Relayed SRTP (360p / Opus-DTX)" --> TRN <-- "Relayed SRTP" --> WRB
 ```
+
+> **Correlation Note (`/v1/mux` & Maximum Mode):** Co-subscribing routes on `/v1/mux` keeps route handles RAM-only for the open TLS socket and never writes a persistent social graph to SQLite. Maximum routes subscribe only while an active live conversation is open (`liveActive=true`), and Maximum/`liveOnly` envelopes bypass SQLite, WAL, blob storage, and push completely.
 
 ## 2. Threat Register & Mitigations
 

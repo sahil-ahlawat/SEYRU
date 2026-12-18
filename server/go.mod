@@ -1,9 +1,9 @@
 module github.com/sahil-ahlawat/SEYRU/server
 
-go 1.24.0
+go 1.26
 
 require (
-	github.com/coder/websocket v1.8.14
+	github.com/coder/websocket v1.8.16
 	github.com/fxamacker/cbor/v2 v2.10.0
 	github.com/go-chi/chi/v5 v5.5.0
 	modernc.org/sqlite v1.46.1

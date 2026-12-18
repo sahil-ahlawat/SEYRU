@@ -315,10 +315,10 @@ func TestEnvelopeDedupStreamAckPushAndCanaryScan(t *testing.T) {
 		t.Fatalf("expected 409 on mismatched retry, got %d", resp.StatusCode)
 	}
 
-	// Verify generic "New activity" wake event fired without plaintext
+	// Verify generic "New message" wake event fired without plaintext
 	wakes := env.pushDisp.Snapshot()
-	if len(wakes) != 1 || wakes[0].Alert != "New activity" {
-		t.Fatalf("expected generic New activity wake, got %+v", wakes)
+	if len(wakes) != 1 || wakes[0].Alert != "New message" {
+		t.Fatalf("expected generic New message wake, got %+v", wakes)
 	}
 
 	// Connect WSS stream via Authorization header (never URL secret) and receive queued envelope

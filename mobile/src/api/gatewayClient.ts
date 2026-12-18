@@ -19,6 +19,8 @@ export interface EnvelopeReceipt {
   seq: number;
   deduped: boolean;
   liveOnly?: boolean;
+  liveRelay?: boolean;
+  deliveryState?: 'awaiting_ack' | 'queued';
   expiresAtUtc: string;
 }
 

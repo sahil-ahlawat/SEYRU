@@ -16,7 +16,7 @@ flowchart LR
     subgraph Relay["Seyru Gateway (Go Monolith + SQLite WAL)"]
         API["HTTPS / WSS API\n(Capability Digests, No Global IDs)"]
         BLB["Encrypted Blob Store\n(Outside Webroot, 24h TTL)"]
-        PSH["Generic Push Trigger\n('New activity' / VoIP Wake)"]
+        PSH["Generic Push Trigger\n('New message' / VoIP Wake)"]
     end
 
     subgraph TURN["coturn Relay"]
@@ -49,7 +49,7 @@ flowchart LR
 | TH-05 | Replay, tampering, misdelivery | Attacker replays/modifies envelopes, signaling, or media chunks | Client `deliveryId` dedupe; Double Ratchet message keys & skipped-key bounds; AAD binding route/ID/type/expiry; chunk index AAD | `T04` replay/tampering/truncation negative suite | Denial of service if network drops packets |
 | TH-06 | Malicious media / polyglot attachment | Crafted image/video exploits decoder or leaks EXIF/GPS | Local re-encoding stripping EXIF/GPS/filenames; magic-byte & dimension/pixel/duration caps before decoding; 25 MiB cap | `T05` media validation & sanitization tests | Zero-day bugs in OS media codecs |
 | TH-07 | IP address leakage during calls | P2P ICE reveals user IP to peer | Relay-only ICE default (`iceTransportPolicy: 'relay'`), host/srflx suppressed; `coturn` blocks private/metadata IPs; direct mode disabled in Maximum | `T06` SDP/ICE candidate filter tests | TURN server sees both peer IPs and call timing; direct mode exposes IP if mutually enabled |
-| TH-08 | JS bridge / OS cache plaintext leakage | React state, Redux, logs, clipboard, backups, or notifications leak text | Native owns decrypted text/inputs/DB; JS holds opaque handles; `allowBackup=false`; `NSURLIsExcludedFromBackupKey`; generic `"New activity"` push | `T08` static & data-flow audit; `S03` bridge boundary | Compromised third-party OS keyboard can capture typed input |
+| TH-08 | JS bridge / OS cache plaintext leakage | React state, Redux, logs, clipboard, backups, or notifications leak text | Native owns decrypted text/inputs/DB; JS holds opaque handles; `allowBackup=false`; `NSURLIsExcludedFromBackupKey`; generic `"New message"` push | `T08` static & data-flow audit; `S03` bridge boundary | Compromised third-party OS keyboard can capture typed input |
 | TH-09 | Key exhaustion / MITM on pairing | Attacker swaps prekeys or reuses old QR invite | 5-min single-use invite atomic consumption; transcript hash binds keys/roles/versions; mutual safety code comparison; changed-key hard block | `T03`, `T04` pairing & changed-identity tests | Out-of-band verification skipped by users |
 | TH-10 | Abusive / illegal content | Unwanted harassment or CSAM via invite-only routes | Invite-only (no public directory); instant block & route rotation; explicit user-selected report evidence; child safety policy & escalation runbook | `S05`, `T08` safety & moderation checks | E2EE prevents proactive scanning of un-reported content |
 

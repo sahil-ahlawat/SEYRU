@@ -49,6 +49,70 @@ export interface CallTransportDecision {
   ipExposureWarningRequired: boolean;
 }
 
+const MODE_RANK: Record<ProtectionMode, number> = {
+  standard: 0,
+  high: 1,
+  maximum: 2,
+};
+
+/**
+ * Resolves the effective conversation protection mode across two participants:
+ * the stricter participant policy ALWAYS wins (Section 12).
+ */
+export function resolveStrictestMode(
+  localMode: ProtectionMode,
+  peerMode: ProtectionMode,
+): ProtectionMode {
+  return MODE_RANK[localMode] >= MODE_RANK[peerMode] ? localMode : peerMode;
+}
+
+export interface ModeNegotiationDecision {
+  accepted: boolean;
+  effectiveMode: ProtectionMode;
+  mustTerminateDirectConnections: boolean;
+  mustPurgePersistentOutbox: boolean;
+  reason?: string;
+}
+
+/**
+ * Validates an authenticated mode negotiation transition and enforces anti-downgrade,
+ * direct P2P termination on upgrade, and Maximum-mode no-persistence guarantees.
+ */
+export function evaluateModeNegotiation(
+  previousEffectiveMode: ProtectionMode,
+  nextLocalMode: ProtectionMode,
+  nextPeerMode: ProtectionMode,
+  peerAuthenticated: boolean,
+  explicitMutualDowngradeConsent = false,
+): ModeNegotiationDecision {
+  if (!peerAuthenticated) {
+    return {
+      accepted: false,
+      effectiveMode: previousEffectiveMode,
+      mustTerminateDirectConnections: previousEffectiveMode !== 'standard',
+      mustPurgePersistentOutbox: previousEffectiveMode === 'maximum',
+      reason: 'unauthenticated_mode_negotiation',
+    };
+  }
+  const agreed = resolveStrictestMode(nextLocalMode, nextPeerMode);
+  if (MODE_RANK[agreed] < MODE_RANK[previousEffectiveMode] && !explicitMutualDowngradeConsent) {
+    // Reject silent downgrade attempts; keep stricter prior mode enforced (fail closed).
+    return {
+      accepted: false,
+      effectiveMode: previousEffectiveMode,
+      mustTerminateDirectConnections: previousEffectiveMode !== 'standard',
+      mustPurgePersistentOutbox: previousEffectiveMode === 'maximum',
+      reason: 'downgrade_rejected',
+    };
+  }
+  return {
+    accepted: true,
+    effectiveMode: agreed,
+    mustTerminateDirectConnections: agreed !== 'standard',
+    mustPurgePersistentOutbox: agreed === 'maximum',
+  };
+}
+
 export function resolveCallTransportPolicy(consent: DirectCallConsent): CallTransportDecision {
   const strictProtectedMode =
     consent.callerMode !== 'standard' || consent.peerMode !== 'standard';

@@ -130,5 +130,6 @@ func main() {
 	defer cancel()
 	_ = publicHTTP.Shutdown(shutdownCtx)
 	_ = adminHTTP.Shutdown(shutdownCtx)
+	srv.Close(shutdownCtx)
 	logger.Info("server_stopped")
 }

@@ -92,20 +92,25 @@ paths:
   /v1/envelopes:
     post:
       summary: Submit encrypted envelope (<= 64 KiB) with write capability
+      description: >
+        Routes online active subscribers across Standard, High, and Maximum modes through the in-memory live relay (deliveryState=awaiting_ack, zero SQL writes or push wakes).
+        Standard and High fall back to temporary SQLite storage (deliveryState=queued) + generic "New message" push only on offline recipients or ACK expiry; Maximum fails closed (409) when offline.
       responses:
         "202":
-          description: Envelope accepted or idempotently deduplicated
+          description: Envelope accepted (awaiting_ack or queued) or idempotently deduplicated
         "409":
           description: Delivery ID mismatch or peer offline in live-only mode
         "413":
           description: Payload > 64 KiB or route quota exceeded
+        "422":
+          description: Media rejected in live-only Maximum mode
         "429":
           description: Rate limited
   /v1/mux:
     get:
       summary: Upgrade to multiplexed foreground delivery WebSocket (seyru-mux-v1)
       description: >
-        One foreground socket per active device. Capability tokens and route IDs travel only inside encrypted TLS WebSocket subscribe frames, never in URLs or headers.
+        One foreground socket per active device supporting up to 256 authorized routes. Capability tokens travel only inside encrypted TLS subscribe frames; supports channel-bound authenticated "ack" frames (zero-SQL live ACK), ephemeral RAM-only "typing" indicators, and adaptive jittered heartbeats (45s ±10% with zero DB writes).
       responses:
         "101":
           description: Switching Protocols to Multiplexed WebSocket

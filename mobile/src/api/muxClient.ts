@@ -15,6 +15,7 @@ export interface MuxDeliveredEnvelope {
   createdAtUtc: string;
   expiresAtUtc: string;
   liveOnly: boolean;
+  liveRelay: boolean;
 }
 
 export interface MuxSocketLike {
@@ -48,6 +49,7 @@ export class SeyruMuxClient {
   private socket: MuxSocketLike | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private lastTrafficMs = 0;
   private closedExplicitly = true;
   private retryAttempt = 0;
   private reqCounter = 0;
@@ -128,11 +130,52 @@ export class SeyruMuxClient {
     this.openSocket();
   }
 
-  advanceCursor(routeId: string, seq: number): void {
+  advanceCursor(routeId: string, seq: number, isEphemeral = false): void {
+    if (isEphemeral || seq <= 0) {
+      return;
+    }
     const sub = this.desiredSubs.get(routeId);
     if (sub && seq > sub.afterSeq) {
       sub.afterSeq = seq;
     }
+  }
+
+  canAckRoute(routeId: string): boolean {
+    return Boolean(this.socket && this.socket.readyState === 1 && this.routeToChannel.has(routeId));
+  }
+
+  sendAck(routeId: string, deliveryIds: string[]): boolean {
+    const channel = this.routeToChannel.get(routeId);
+    if (!channel || !this.socket || this.socket.readyState !== 1 || deliveryIds.length === 0) {
+      return false;
+    }
+    this.reqCounter += 1;
+    this.lastTrafficMs = Date.now();
+    this.socket.send(
+      JSON.stringify({
+        type: 'ack',
+        requestId: `ack-${this.reqCounter}`,
+        channel,
+        deliveryIds,
+      }),
+    );
+    return true;
+  }
+
+  sendTyping(routeId: string, writeCapability: string, typing: boolean): boolean {
+    if (!this.socket || this.socket.readyState !== 1 || this.closedExplicitly) {
+      return false;
+    }
+    this.lastTrafficMs = Date.now();
+    this.socket.send(
+      JSON.stringify({
+        type: 'typing',
+        routeId,
+        writeCapability,
+        typing,
+      }),
+    );
+    return true;
   }
 
   private updateSubscriptionsMap(subs: MuxSubscriptionSpec[]): void {
@@ -219,6 +262,7 @@ export class SeyruMuxClient {
 
     switch (msg.type) {
       case 'hello_ok': {
+        this.lastTrafficMs = Date.now();
         this.handlers.onConnectivityChanged?.('online');
         const subs = Array.from(this.desiredSubs.values());
         if (subs.length > 0) {
@@ -226,16 +270,21 @@ export class SeyruMuxClient {
         }
         const pingMs = typeof msg.pingIntervalMs === 'number' && msg.pingIntervalMs > 5000
           ? msg.pingIntervalMs
-          : 25_000;
+          : 45_000;
         if (this.heartbeatTimer) {
           clearInterval(this.heartbeatTimer);
         }
         this.heartbeatTimer = setInterval(() => {
-          if (this.socket === ws && ws.readyState === 1) {
+          if (
+            this.socket === ws &&
+            ws.readyState === 1 &&
+            Date.now() - this.lastTrafficMs >= pingMs * 0.85
+          ) {
             this.reqCounter += 1;
+            this.lastTrafficMs = Date.now();
             ws.send(JSON.stringify({ type: 'ping', id: `p-${this.reqCounter}` }));
           }
-        }, pingMs);
+        }, Math.max(5000, Math.round(pingMs * 0.5)));
         break;
       }
       case 'subscribe_result': {
@@ -269,6 +318,7 @@ export class SeyruMuxClient {
         break;
       }
       case 'envelope': {
+        this.lastTrafficMs = Date.now();
         const ch = typeof msg.channel === 'string' ? msg.channel : '';
         const routeId = this.channelToRoute.get(ch);
         if (!routeId) {
@@ -280,10 +330,11 @@ export class SeyruMuxClient {
         const createdAtUtc = typeof msg.createdAtUtc === 'string' ? msg.createdAtUtc : '';
         const expiresAtUtc = typeof msg.expiresAtUtc === 'string' ? msg.expiresAtUtc : '';
         const liveOnly = msg.liveOnly === true;
+        const liveRelay = msg.liveRelay === true;
         if (!deliveryId || !payloadBase64) {
           return;
         }
-        this.advanceCursor(routeId, seq);
+        this.advanceCursor(routeId, seq, liveOnly || liveRelay);
         this.handlers.onEnvelope({
           routeId,
           seq,
@@ -292,6 +343,7 @@ export class SeyruMuxClient {
           createdAtUtc,
           expiresAtUtc,
           liveOnly,
+          liveRelay,
         });
         break;
       }

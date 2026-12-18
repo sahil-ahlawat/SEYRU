@@ -638,7 +638,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         for ((_, list) in volatileMaxMessages) {
             for (i in list.indices) {
                 if (list[i].first.messageHandle == messageHandle) {
-                    val updated = list[i].first.copy(status = "sent")
+                    val updated = list[i].first.copy(status = "awaiting_ack")
                     list[i] = updated to list[i].second
                     promise.resolve(messageRowToMap(updated, list[i].second))
                     return
@@ -650,8 +650,8 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             promise.reject("UNKNOWN", "Message handle not found")
             return
         }
-        database.updateMessageStatus(messageHandle, "sent")
-        val updated = row.copy(status = "sent")
+        database.updateMessageStatus(messageHandle, "awaiting_ack")
+        val updated = row.copy(status = "awaiting_ack")
         val label = if (updated.kind == "text") {
             String(database.unsealBytes(key, updated.sealedPayload, updated.payloadIv), Charsets.UTF_8)
         } else {

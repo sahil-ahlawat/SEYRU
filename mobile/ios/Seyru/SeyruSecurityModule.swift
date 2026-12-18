@@ -668,7 +668,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                     routeId: old.routeId,
                     direction: old.direction,
                     kind: old.kind,
-                    status: "sent",
+                    status: "awaiting_ack",
                     sealedPayload: old.sealedPayload,
                     viewOnceSeconds: old.viewOnceSeconds,
                     consumed: old.consumed,
@@ -686,13 +686,13 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             reject("UNKNOWN", "Message handle not found", nil)
             return
         }
-        database?.updateMessageStatus(messageHandle: messageHandle, newStatus: "sent")
+        database?.updateMessageStatus(messageHandle: messageHandle, newStatus: "awaiting_ack")
         let updated = MessageRow(
             messageHandle: row.messageHandle,
             routeId: row.routeId,
             direction: row.direction,
             kind: row.kind,
-            status: "sent",
+            status: "awaiting_ack",
             sealedPayload: row.sealedPayload,
             viewOnceSeconds: row.viewOnceSeconds,
             consumed: row.consumed,

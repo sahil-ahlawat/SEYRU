@@ -104,8 +104,8 @@ func TestFCMDispatcherGenericWakeAndRS256JWT(t *testing.T) {
 	if sawAuthHeader != "Bearer oauth-tok-123" {
 		t.Fatalf("unexpected FCM auth header %q", sawAuthHeader)
 	}
-	if !strings.Contains(sawBody, "New activity") || strings.Contains(sawBody, "notification") {
-		t.Fatalf("expected generic data-only New activity payload without notification block, got %s", sawBody)
+	if !strings.Contains(sawBody, "New message") || strings.Contains(sawBody, "notification") {
+		t.Fatalf("expected generic data-only New message payload without notification block, got %s", sawBody)
 	}
 }
 

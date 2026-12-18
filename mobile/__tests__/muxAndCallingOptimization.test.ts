@@ -3,11 +3,19 @@ import {
   ADAPTIVE_VIDEO_PROFILE,
   DIRECT_P2P_RELEASE_FLAG_DEFAULT,
   buildWebRTCConfig,
+  evaluateModeNegotiation,
   resolveCallTransportPolicy,
+  resolveStrictestMode,
   selectVideoBitrateProfile,
   tuneCallSDP,
 } from '../src/calls/relayPolicy';
+import {
+  StandardDirectDataChannelController,
+  type DataChannelLike,
+  type DirectPeerContext,
+} from '../src/calls/directPeerDataChannel';
 import { ALLOWED_TURN_URIS, validateApiRequestUrl } from '../src/api/endpointPolicy';
+import { en } from '../src/i18n/en';
 
 class MockWebSocket implements MuxSocketLike {
   readyState = 0;
@@ -181,5 +189,92 @@ describe('WebRTC calling optimization & optional Standard direct P2P gate', () =
     expect(tuned).toContain('b=AS:600');
     expect(tuned).not.toContain('typ host');
     expect(tuned).toContain('typ relay');
+  });
+
+  test('enforces privacy mode strictness matrix, anti-downgrade, and Standard-only P2P DataChannel rules', () => {
+    expect(resolveStrictestMode('standard', 'standard')).toBe('standard');
+    expect(resolveStrictestMode('standard', 'high')).toBe('high');
+    expect(resolveStrictestMode('high', 'standard')).toBe('high');
+    expect(resolveStrictestMode('standard', 'maximum')).toBe('maximum');
+    expect(resolveStrictestMode('high', 'maximum')).toBe('maximum');
+
+    expect(evaluateModeNegotiation('maximum', 'standard', 'standard', true, false)).toMatchObject({
+      accepted: false,
+      effectiveMode: 'maximum',
+      mustTerminateDirectConnections: true,
+      mustPurgePersistentOutbox: true,
+      reason: 'downgrade_rejected',
+    });
+
+    expect(evaluateModeNegotiation('high', 'standard', 'standard', false, true)).toMatchObject({
+      accepted: false,
+      reason: 'unauthenticated_mode_negotiation',
+    });
+
+    expect(evaluateModeNegotiation('standard', 'standard', 'high', true)).toMatchObject({
+      accepted: true,
+      effectiveMode: 'high',
+      mustTerminateDirectConnections: true,
+      mustPurgePersistentOutbox: false,
+    });
+
+    let closedCount = 0;
+    const sentFrames: string[] = [];
+    const mockChannel: DataChannelLike = {
+      readyState: 'open',
+      send: (d) => sentFrames.push(d),
+      close: () => {
+        closedCount += 1;
+        mockChannel.readyState = 'closed';
+      },
+    };
+    const baseCtx: DirectPeerContext = {
+      routeId: 'r-p2p',
+      effectiveMode: 'standard',
+      localMode: 'standard',
+      peerMode: 'standard',
+      contactVerified: true,
+      localConsent: true,
+      peerConsent: true,
+      ipWarningAcknowledged: true,
+      expectedPeerIdentityFingerprint: 'fp-peer-1',
+      observedDtlsPeerIdentityFingerprint: 'fp-peer-1',
+    };
+
+    const ctrl = new StandardDirectDataChannelController(10_000);
+    // Rejects mismatched DTLS identity binding
+    expect(
+      StandardDirectDataChannelController.canAttemptDirect({
+        ...baseCtx,
+        observedDtlsPeerIdentityFingerprint: 'fp-wrong',
+      }),
+    ).toEqual({ allowed: false, reason: 'dtls_identity_mismatch' });
+
+    expect(ctrl.attachChannel('r-p2p', mockChannel, baseCtx, 1_000)).toBe(true);
+    expect(ctrl.sendEncryptedEnvelope(baseCtx, 'd-1', 'Y2lwaGVy', 1_100)).toEqual({ sentDirect: true });
+    expect(sentFrames.length).toBe(1);
+
+    // Oversized frame triggers relay fallback
+    const huge = 'A'.repeat(70 * 1024);
+    expect(ctrl.sendEncryptedEnvelope(baseCtx, 'd-huge', huge, 1_200)).toMatchObject({
+      sentDirect: false,
+      fallbackPath: 'ws_memory_relay',
+      reason: 'frame_too_large',
+    });
+
+    // Upgrading to High immediately closes active DataChannel
+    ctrl.enforceModeChange('r-p2p', 'high');
+    expect(closedCount).toBe(1);
+    expect(ctrl.activeChannelCount()).toBe(0);
+
+    // Verify required user-facing copy literals remain intact
+    expect(en.settings.directConnectionLabel).toBe('Direct device connection');
+    expect(en.settings.directConnectionDesc).toContain('the other participant may discover your IP address');
+    expect(en.settings.highPrivacyLabel).toBe('High Privacy');
+    expect(en.settings.maximumPrivacyLabel).toBe('Maximum Privacy');
+    expect(en.settings.batteryWarningTitle).toBe('Higher battery usage');
+    expect(en.chat.liveOnlyOffline).toBe('Both participants must be online in Maximum Privacy.');
+    expect(en.chat.statusDeliveryUncertain).toBe('Delivery uncertain');
+    expect(en.settings.pushDesc).toContain('New message');
   });
 });

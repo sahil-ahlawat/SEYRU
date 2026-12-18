@@ -39,14 +39,19 @@ type Config struct {
 	GoMemLimitMiB           int64
 	MinFreeDiskBytes        int64
 
-	// WebSocket & multiplex limits (Sections 1 & 2)
+	// WebSocket, live memory relay, & multiplex limits (Sections 1, 2, 4, 6)
 	StreamPingInterval   time.Duration
 	StreamPongTimeout    time.Duration
+	LiveAckTimeout       time.Duration
 	MuxAuthDeadline      time.Duration
 	MaxActiveStreams     int
 	MaxMuxRoutesPerConn  int
 	MaxSessionLiveBytes  int64
 	MaxSessionLiveCount  int
+	MaxPendingLiveCount  int
+	MaxPendingLiveBytes  int64
+	RouteCacheMaxEntries int
+	RouteCacheTTL        time.Duration
 	TrustLoopbackProxyIP bool
 
 	// Push delivery configuration (FCM HTTP v1 + APNs HTTP/2)
@@ -97,13 +102,18 @@ func LoadFromEnv() Config {
 		SQLiteJournalLimitBytes: int64(envInt("SEYRU_SQLITE_JOURNAL_LIMIT_MB", 16)) * 1024 * 1024,
 		GoMemLimitMiB:           int64(envInt("SEYRU_GOMEMLIMIT_MIB", 384)),
 		MinFreeDiskBytes:        int64(envInt("SEYRU_MIN_FREE_DISK_MB", 64)) * 1024 * 1024,
-		StreamPingInterval:      envDurationMs("SEYRU_STREAM_PING_MS", 25_000),
+		StreamPingInterval:      envDurationMs("SEYRU_STREAM_PING_MS", 45_000),
 		StreamPongTimeout:       envDurationMs("SEYRU_STREAM_PONG_TIMEOUT_MS", 10_000),
+		LiveAckTimeout:          envDurationMs("SEYRU_LIVE_ACK_TIMEOUT_MS", 3_000),
 		MuxAuthDeadline:         envDurationMs("SEYRU_MUX_AUTH_DEADLINE_MS", 10_000),
 		MaxActiveStreams:        envInt("SEYRU_MAX_ACTIVE_STREAMS", 4096),
 		MaxMuxRoutesPerConn:     envInt("SEYRU_MAX_MUX_ROUTES", 256),
 		MaxSessionLiveBytes:     int64(envInt("SEYRU_MAX_SESSION_LIVE_KB", 512)) * 1024,
 		MaxSessionLiveCount:     envInt("SEYRU_MAX_SESSION_LIVE_COUNT", 64),
+		MaxPendingLiveCount:     envInt("SEYRU_MAX_PENDING_LIVE_COUNT", 8192),
+		MaxPendingLiveBytes:     int64(envInt("SEYRU_MAX_PENDING_LIVE_MB", 64)) * 1024 * 1024,
+		RouteCacheMaxEntries:    envInt("SEYRU_ROUTE_CACHE_MAX", 8192),
+		RouteCacheTTL:           envDurationMs("SEYRU_ROUTE_CACHE_TTL_MS", 30_000),
 		TrustLoopbackProxyIP:    envBool("SEYRU_TRUST_LOOPBACK_PROXY_IP", true),
 		PushMode:                envOr("SEYRU_PUSH_MODE", "auto"),
 		FCMProjectID:            os.Getenv("SEYRU_FCM_PROJECT_ID"),

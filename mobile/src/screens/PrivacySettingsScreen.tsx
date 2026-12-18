@@ -10,12 +10,13 @@ interface PrivacySettingsScreenProps {
   mode: ProtectionMode;
   capabilities: DeviceCapabilities;
   relayCallsDefault: boolean;
+  directConnectionEnabled: boolean;
   pushEnabled: boolean;
   reducedMotion: boolean;
   hapticsEnabled: boolean;
   onChangeMode: (mode: ProtectionMode) => void;
   onTogglePreference: (
-    key: 'reducedMotion' | 'hapticsEnabled' | 'relayCallsDefault' | 'pushEnabled',
+    key: 'reducedMotion' | 'hapticsEnabled' | 'relayCallsDefault' | 'directConnectionEnabled' | 'pushEnabled',
     value: boolean,
   ) => void;
   onOpenPolicy: (topic: 'privacy' | 'terms' | 'safety' | 'help') => void;
@@ -27,7 +28,8 @@ interface PrivacySettingsScreenProps {
 export function PrivacySettingsScreen({
   mode,
   capabilities,
-  relayCallsDefault: _relayCallsDefault,
+  relayCallsDefault,
+  directConnectionEnabled,
   pushEnabled,
   reducedMotion,
   hapticsEnabled,
@@ -51,9 +53,19 @@ export function PrivacySettingsScreen({
         <View style={styles.card}>
           <Text style={styles.cardTitle}>
             {en.settings.viewerGuardCard} ·{' '}
-            {mode === 'maximum' ? 'Maximum' : mode === 'high' ? 'On' : 'Standard'}
+            {mode === 'maximum'
+              ? en.settings.maximumPrivacyLabel
+              : mode === 'high'
+                ? en.settings.highPrivacyLabel
+                : 'Standard'}
           </Text>
-          <Text style={styles.cardBody}>{en.settings.viewerGuardDesc}</Text>
+          <Text style={styles.cardBody}>
+            {mode === 'maximum'
+              ? en.settings.maximumPrivacyDesc
+              : mode === 'high'
+                ? en.settings.highPrivacyDesc
+                : en.settings.viewerGuardDesc}
+          </Text>
           <View style={styles.modeRow}>
             {(['standard', 'high', 'maximum'] as const).map((m) => (
               <Button
@@ -67,11 +79,38 @@ export function PrivacySettingsScreen({
               />
             ))}
           </View>
+          {mode === 'high' || mode === 'maximum' ? (
+            <View>
+              <Text style={styles.cardTitle}>{en.settings.batteryWarningTitle}</Text>
+              <Text style={styles.cardBody}>{en.settings.batteryWarningBody}</Text>
+            </View>
+          ) : null}
         </View>
 
         <View style={styles.card}>
-          <Text style={styles.cardTitle}>{en.settings.callRelayCard} · Always on</Text>
+          <Text style={styles.cardTitle}>
+            {en.settings.callRelayCard} ·{' '}
+            {mode !== 'standard' || relayCallsDefault ? 'Always on' : 'Direct permitted'}
+          </Text>
           <Text style={styles.cardBody}>{en.settings.callRelayDesc}</Text>
+        </View>
+
+        <View style={styles.card}>
+          <View style={styles.switchRow}>
+            <View style={styles.switchCopy}>
+              <Text style={styles.cardTitle}>{en.settings.directConnectionLabel}</Text>
+              <Text style={styles.cardBody}>{en.settings.directConnectionDesc}</Text>
+            </View>
+            <Switch
+              testID="direct-connection-switch"
+              accessibilityLabel={en.settings.directConnectionLabel}
+              value={mode === 'standard' ? directConnectionEnabled : false}
+              disabled={mode !== 'standard'}
+              onValueChange={(val) => onTogglePreference('directConnectionEnabled', val)}
+              trackColor={{ false: tokens.colors.raised, true: tokens.colors.mintBorder }}
+              thumbColor={mode === 'standard' && directConnectionEnabled ? tokens.colors.mint : tokens.colors.muted}
+            />
+          </View>
         </View>
 
         <View style={styles.card}>

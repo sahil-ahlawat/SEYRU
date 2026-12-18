@@ -69,7 +69,7 @@ States: `not_started` → `implemented` → `tested_locally` → `verified_two_d
 | ID | Owner | State | Test Command | Evidence Path | Last Tested Rev | Device | Outstanding Blocker |
 |---|---|---|---|---|---|---|---|
 | B01 | Backend | `tested_locally` | `GOTOOLCHAIN=local /usr/local/go/bin/go -C server test -race ./...` | `server/openapi.yaml`, `docs/benchmarks.md` | HEAD | Linux Go 1.24 | Live VM Nginx TLS + domain provisioning |
-| B02 | Backend/Mobile | `tested_locally` | `node e2e/scale_benchmark.mjs --stages=100,250,500,1000` | `server/internal/store/sqlite.go`, `server/internal/api/hub.go` | HEAD | Linux Go 1.24 | Live VM 30-minute soak validation |
+| B02 | Backend/Mobile | `tested_locally` | `node e2e/scale_benchmark.mjs --v2-profile` | `server/internal/api/live_relay.go`, `server/internal/store/cache.go` | HEAD | Linux Go 1.24 | Live VM 30-minute soak validation |
 | B03 | Backend/Infra | `tested_locally` | `GOTOOLCHAIN=local /usr/local/go/bin/go -C server test -race ./internal/push/...` | `server/internal/push/`, `infra/oci/` | HEAD | Linux + OCI specs | Owner bootstrap (`bootstrap.sh`), verified `infra/known_hosts`, and APNs/FCM credentials |
 
 ---
@@ -81,12 +81,12 @@ States: `not_started` → `implemented` → `tested_locally` → `verified_two_d
 | T01 | Release/CI | `tested_locally` | `bash scripts/ci-check.sh` | `.github/workflows/ci.yml` | HEAD | Linux x86_64 | None locally |
 | T02 | Native | `tested_locally` | `npm --prefix mobile test` | `mobile/__tests__/securityBridgeAndReducer.test.ts` | HEAD | Linux Jest | Android Gradle & Xcode XCTest require Android SDK & macOS |
 | T03 | QA/E2E | `tested_locally` | `node --test e2e/two_client_e2e_test.mjs` | `e2e/two_client_e2e_test.mjs` | HEAD | Linux Node+Go | Physical Android + iOS hardware pair required for final sign-off |
-| T04 | Security/QA | `tested_locally` | `GOTOOLCHAIN=local /usr/local/go/bin/go -C server test ./...` | `server/internal/api/server_test.go` | HEAD | Linux Go 1.24 | External security review |
+| T04 | Security/QA | `tested_locally` | `/usr/local/go/bin/go -C server test -race ./internal/api -run TestV2` | `server/internal/api/optimization_v2_test.go` | HEAD | Linux Go 1.24 | External security review |
 | T05 | Media/QA | `tested_locally` | `npm --prefix mobile test` | `mobile/__tests__/mediaAndCalling.test.ts` | HEAD | Linux Jest+Go | Physical hardware playback & interruption testing |
-| T06 | Calling/QA | `tested_locally` | `npm --prefix mobile test` | `mobile/__tests__/mediaAndCalling.test.ts` | HEAD | Linux Jest+Go | Physical two-device cellular/Wi-Fi/Bluetooth/TURN testing |
+| T06 | Calling/QA | `tested_locally` | `npm --prefix mobile test` | `mobile/__tests__/muxAndCallingOptimization.test.ts` | HEAD | Linux Jest+Go | Physical two-device cellular/Wi-Fi/Bluetooth/TURN testing |
 | T07 | Security/QA | `implemented` | — | `docs/threat-model.md` | HEAD | — | Physical Android OEMs & iPhones required |
 | T08 | Security/Legal | `tested_locally` | `bash scripts/sbom-and-licenses.sh` | `store/disclosures.csv` | HEAD | Linux | External security & legal audit required |
-| T09 | Perf/QA | `tested_locally` | `node --test e2e/load_soak_test.mjs` | `docs/benchmarks.md`, `e2e/scale_benchmark.mjs` | HEAD | Linux | Midrange device + 30-min OCI VM soak & 2,000-conn ceiling pending |
+| T09 | Perf/QA | `tested_locally` | `node e2e/scale_benchmark.mjs --skip-pool-compare --stages=100,500,1000` | `docs/benchmarks.md`, `e2e/scale_benchmark.mjs` | HEAD | Linux | Physical device battery/TURN measurement + live 30-min OCI VM soak |
 | T10 | Ops/QA | `tested_locally` | `bash scripts/ci-check.sh` | `docs/runbooks/operations.md` | HEAD | Linux | Live VM soak & rollback drill |
 | T11 | Design/QA | `tested_locally` | `npm --prefix mobile test` | `mobile/__tests__/visualAccessibility.test.ts` | HEAD | Linux Jest | Screen reader & 200% font physical check required |
 | T12 | Release | `tested_locally` | `python3 tools/check.py` | `docs/release-readiness-report.md` | HEAD | Linux | Real device/simulator screenshots, owner metadata, signing keys |

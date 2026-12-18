@@ -7,7 +7,7 @@ import (
 	"sync"
 )
 
-// WakeKind distinguishes generic message wake ("New activity") from VoIP call wake (B03).
+// WakeKind distinguishes generic message wake ("New message") from VoIP call wake (B03).
 type WakeKind string
 
 const (
@@ -37,7 +37,7 @@ func GenericWakeAlert(kind WakeKind) string {
 	if kind == WakeCall {
 		return "Incoming call"
 	}
-	return "New activity"
+	return "New message"
 }
 
 // NoopRecordingDispatcher is a test/dev helper with a bounded ring buffer so memory never grows unboundedly.

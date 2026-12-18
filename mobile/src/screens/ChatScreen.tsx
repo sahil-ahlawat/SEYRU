@@ -44,12 +44,16 @@ interface ChatScreenProps {
 
 function statusLabel(status: OpaqueMessageHandle['status']): string {
   switch (status) {
-    case 'queued':
-      return en.chat.statusQueued;
-    case 'sent':
-      return en.chat.statusSent;
+    case 'sending':
+      return en.chat.statusSending;
+    case 'awaiting_ack':
+      return en.chat.statusAwaitingAck;
     case 'delivered':
       return en.chat.statusDelivered;
+    case 'queued':
+      return en.chat.statusQueued;
+    case 'delivery_uncertain':
+      return en.chat.statusDeliveryUncertain;
     case 'failed':
       return en.chat.statusFailed;
     case 'expired':
@@ -82,9 +86,9 @@ export function ChatScreen({
   const trustLine = contact.identityChanged
     ? en.chat.unverifiedStatus
     : mode === 'maximum'
-      ? `${en.chat.verifiedStatus} · ${en.chat.maximumTag} (${Math.ceil(maximumRemainingMs / 1000)}s)`
+      ? `${en.chat.maximumShieldLabel} · ${en.chat.maximumTag} (${Math.ceil(maximumRemainingMs / 1000)}s)`
       : mode === 'high'
-        ? `${en.chat.verifiedStatus} · ${en.chat.viewerGuardTag}`
+        ? `${en.chat.highShieldLabel} · ${en.chat.viewerGuardTag}`
         : en.chat.verifiedStatus;
 
   return (
@@ -155,6 +159,10 @@ export function ChatScreen({
           keyExtractor={(item) => item.messageHandle}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
+          initialNumToRender={16}
+          maxToRenderPerBatch={10}
+          windowSize={7}
+          removeClippedSubviews
           renderItem={({ item }) => {
             const isOut = item.direction === 'out';
             const isMedia = item.kind !== 'text';

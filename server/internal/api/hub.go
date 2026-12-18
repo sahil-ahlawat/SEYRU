@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/sahil-ahlawat/SEYRU/server/internal/store"
 )
@@ -24,6 +25,8 @@ type liveMessage struct {
 	PayloadCiphertext []byte
 	CreatedAtUTC      string
 	ExpiresAtUTC      string
+	LiveOnly          bool
+	LiveRelay         bool
 }
 
 type routeSubState struct {
@@ -58,16 +61,17 @@ type deliverySession struct {
 	maxLiveCount int
 	maxLiveBytes int64
 
-	mu             sync.Mutex
-	routes         map[string]*routeSubState
-	byHandle       map[string]*routeSubState
-	readyQueue     []string
-	controlQueue   [][]byte
-	revokedHandles []string
-	liveCount      int
-	liveBytes      int64
-	nextChanSeq    uint64
-	closed         bool
+	mu              sync.Mutex
+	routes          map[string]*routeSubState
+	byHandle        map[string]*routeSubState
+	readyQueue      []string
+	controlQueue    [][]byte
+	revokedHandles  []string
+	liveCount       int
+	liveBytes       int64
+	nextChanSeq     uint64
+	closed          bool
+	lastTrafficNano atomic.Int64
 }
 
 type deliveryHub struct {
@@ -125,14 +129,20 @@ func (h *deliveryHub) newSession(
 		routes:       make(map[string]*routeSubState),
 		byHandle:     make(map[string]*routeSubState),
 	}
+	sess.touchTraffic()
 	h.sessions[sess] = struct{}{}
 	return sess, nil
 }
 
+func (s *deliverySession) touchTraffic() {
+	s.lastTrafficNano.Store(time.Now().UnixNano())
+}
+
 // Always locks h.mu before sess.mu to avoid lock inversion.
-func (h *deliveryHub) removeSession(sess *deliverySession) {
+// Returns routes that no longer have any active live-delivery subscriber.
+func (h *deliveryHub) removeSession(sess *deliverySession) []string {
 	if sess == nil {
-		return
+		return nil
 	}
 	h.mu.Lock()
 	delete(h.sessions, sess)
@@ -152,16 +162,26 @@ func (h *deliveryHub) removeSession(sess *deliverySession) {
 	sess.liveBytes = 0
 	sess.mu.Unlock()
 
+	var maybeOrphaned []string
 	for _, rid := range routeIDs {
 		if m := h.byRoute[rid]; m != nil {
 			delete(m, sess)
 			if len(m) == 0 {
 				delete(h.byRoute, rid)
 			}
+			maybeOrphaned = append(maybeOrphaned, rid)
 		}
 	}
 	h.mu.Unlock()
 	sess.cancel()
+
+	var orphaned []string
+	for _, rid := range maybeOrphaned {
+		if !h.hasActiveSubscriber(rid) {
+			orphaned = append(orphaned, rid)
+		}
+	}
+	return orphaned
 }
 
 func (h *deliveryHub) subscribe(
@@ -169,6 +189,42 @@ func (h *deliveryHub) subscribe(
 	route store.Route,
 	afterSeq int64,
 	liveActive bool,
+) (string, error) {
+	return h.subscribeInternal(sess, route, afterSeq, liveActive, true)
+}
+
+func (h *deliveryHub) subscribeDeferred(
+	sess *deliverySession,
+	route store.Route,
+	afterSeq int64,
+	liveActive bool,
+) (string, error) {
+	return h.subscribeInternal(sess, route, afterSeq, liveActive, false)
+}
+
+func (h *deliveryHub) activateSubscribed(sess *deliverySession, routeIDs []string) {
+	if len(routeIDs) == 0 {
+		return
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.closed {
+		return
+	}
+	for _, rid := range routeIDs {
+		if st, ok := sess.routes[rid]; ok && !st.revoked && st.dirty {
+			sess.enqueueReadyLocked(st)
+		}
+	}
+	sess.signalWake()
+}
+
+func (h *deliveryHub) subscribeInternal(
+	sess *deliverySession,
+	route store.Route,
+	afterSeq int64,
+	liveActive bool,
+	wakeNow bool,
 ) (string, error) {
 	if route.Mode == "maximum" && !liveActive {
 		return "", ErrLiveSessionRequired
@@ -190,9 +246,13 @@ func (h *deliveryHub) subscribe(
 		existing.mode = route.Mode
 		if route.Mode != "maximum" {
 			existing.dirty = true
-			sess.enqueueReadyLocked(existing)
+			if wakeNow {
+				sess.enqueueReadyLocked(existing)
+			}
 		}
-		sess.signalWake()
+		if wakeNow {
+			sess.signalWake()
+		}
 		return existing.chanHandle, nil
 	}
 	if len(sess.routes) >= sess.maxRoutes {
@@ -216,14 +276,16 @@ func (h *deliveryHub) subscribe(
 	if handle != "" {
 		sess.byHandle[handle] = st
 	}
-	if st.dirty {
+	if st.dirty && wakeNow {
 		sess.enqueueReadyLocked(st)
 	}
 	if h.byRoute[route.RouteID] == nil {
 		h.byRoute[route.RouteID] = make(map[*deliverySession]struct{})
 	}
 	h.byRoute[route.RouteID][sess] = struct{}{}
-	sess.signalWake()
+	if wakeNow {
+		sess.signalWake()
+	}
 	return handle, nil
 }
 
@@ -258,18 +320,67 @@ func (h *deliveryHub) unsubscribeHandle(sess *deliverySession, chanHandle string
 	return routeID, true
 }
 
-func (h *deliveryHub) setLiveActive(sess *deliverySession, chanHandle string, active bool) bool {
+func (h *deliveryHub) setLiveActive(sess *deliverySession, chanHandle string, active bool) (routeID string, becameInactive bool) {
 	sess.mu.Lock()
-	defer sess.mu.Unlock()
 	if sess.closed {
-		return false
+		sess.mu.Unlock()
+		return "", false
 	}
 	st, ok := sess.byHandle[chanHandle]
 	if !ok {
-		return false
+		sess.mu.Unlock()
+		return "", false
 	}
+	prev := st.liveActive
 	st.liveActive = active
-	return true
+	routeID = st.routeID
+	sess.mu.Unlock()
+	if prev && !active && !h.hasActiveSubscriber(routeID) {
+		return routeID, true
+	}
+	return routeID, false
+}
+
+func (h *deliveryHub) resolveChannelRoute(sess *deliverySession, chanHandle string) (string, bool) {
+	if sess == nil || chanHandle == "" {
+		return "", false
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	if sess.closed {
+		return "", false
+	}
+	st, ok := sess.byHandle[chanHandle]
+	if !ok || st.revoked {
+		return "", false
+	}
+	return st.routeID, true
+}
+
+func (h *deliveryHub) pushEphemeralToRoute(routeID string, buildFrame func(chanHandle string) []byte) {
+	h.mu.RLock()
+	targets := h.snapshotRouteTargetsLocked(routeID)
+	h.mu.RUnlock()
+
+	for _, sess := range targets {
+		sess.mu.Lock()
+		if sess.closed {
+			sess.mu.Unlock()
+			continue
+		}
+		st, ok := sess.routes[routeID]
+		if !ok || st.revoked || !st.liveActive {
+			sess.mu.Unlock()
+			continue
+		}
+		ch := st.chanHandle
+		sess.mu.Unlock()
+		if ch != "" {
+			if frame := buildFrame(ch); len(frame) > 0 {
+				sess.pushControlFrameBounded(frame, 128)
+			}
+		}
+	}
 }
 
 func (h *deliveryHub) hasActiveSubscriber(routeID string) bool {
@@ -396,6 +507,9 @@ func (s *deliverySession) enqueueLive(msg liveMessage) (accepted bool, full bool
 	if s.liveCount >= s.maxLiveCount || s.liveBytes+msgBytes > s.maxLiveBytes {
 		return false, true
 	}
+	if st.liveSeq < st.afterSeq {
+		st.liveSeq = st.afterSeq
+	}
 	st.liveSeq++
 	msg.Seq = st.liveSeq
 	st.liveQueue = append(st.liveQueue, msg)
@@ -430,14 +544,19 @@ func (s *deliverySession) markRouteRevoked(routeID string) {
 	s.signalWake()
 }
 
-func (s *deliverySession) pushControlFrame(frame []byte) {
+func (s *deliverySession) pushControlFrameBounded(frame []byte, maxLen int) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.closed {
-		return
+	if s.closed || (maxLen > 0 && len(s.controlQueue) >= maxLen) {
+		return false
 	}
 	s.controlQueue = append(s.controlQueue, frame)
 	s.signalWake()
+	return true
+}
+
+func (s *deliverySession) pushControlFrame(frame []byte) {
+	s.pushControlFrameBounded(frame, 128)
 }
 
 func (s *deliverySession) nextWorkItem() (deliveryWorkItem, bool) {
@@ -473,7 +592,7 @@ func (s *deliverySession) nextWorkItem() (deliveryWorkItem, bool) {
 	return deliveryWorkItem{}, false
 }
 
-// beginRouteDrain atomically snapshots cursor and pops pending live frames before SQLite catch-up.
+// beginRouteDrain atomically snapshots cursor and ensures durable catch-up finishes before live RAM frames.
 func (s *deliverySession) beginRouteDrain(routeID string) (chanHandle string, mode string, afterSeq int64, liveBatch []liveMessage, needDurable bool, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -489,12 +608,22 @@ func (s *deliverySession) beginRouteDrain(routeID string) (chanHandle string, mo
 	afterSeq = st.afterSeq
 	needDurable = st.dirty && st.mode != "maximum"
 	st.dirty = false
-	if len(st.liveQueue) > 0 {
+	if !needDurable && len(st.liveQueue) > 0 {
 		liveBatch = st.liveQueue
 		st.liveQueue = nil
-		for _, m := range liveBatch {
+		baseSeq := st.afterSeq
+		for i := range liveBatch {
 			s.liveCount--
-			s.liveBytes -= int64(len(m.PayloadCiphertext))
+			s.liveBytes -= int64(len(liveBatch[i].PayloadCiphertext))
+			if liveBatch[i].Seq <= baseSeq {
+				baseSeq++
+				liveBatch[i].Seq = baseSeq
+			} else {
+				baseSeq = liveBatch[i].Seq
+			}
+			if baseSeq > st.liveSeq {
+				st.liveSeq = baseSeq
+			}
 		}
 	}
 	return chanHandle, mode, afterSeq, liveBatch, needDurable, true

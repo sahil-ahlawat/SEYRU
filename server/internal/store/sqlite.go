@@ -158,12 +158,17 @@ type memRateBucket struct {
 
 // SQLiteStore implements serialized-writer SQLite WAL persistence (B01/B02).
 type SQLiteStore struct {
-	db          *sql.DB
-	readDB      *sql.DB // optional separate read pool (SplitReadPool: 1 writer + 2 readers); nil uses db
-	writeMu     sync.Mutex
-	rateMu      sync.Mutex
-	rateBuckets map[string]*memRateBucket
-	lastPruneMs int64
+	db              *sql.DB
+	readDB          *sql.DB // optional separate read pool (SplitReadPool: 1 writer + 2 readers); nil uses db
+	writeMu         sync.Mutex
+	rateMu          sync.Mutex
+	rateBuckets     map[string]*memRateBucket
+	lastPruneMs     int64
+	sqlStats        *sqlCounters
+	cache           *authCache
+	stmtMu          sync.Mutex
+	stmtGetRoute    *sql.Stmt
+	stmtListPending *sql.Stmt
 }
 
 func OpenSQLite(dbPath string) (*SQLiteStore, error) {
@@ -198,7 +203,8 @@ func OpenSQLiteWithConfig(dbPath string, cfg PoolConfig) (*SQLiteStore, error) {
 		}
 		dsn = buildSQLiteDSN(dbPath, cfg.CacheSizeKB, syncMode, cfg.JournalSizeLimit, cfg.WALAutoCheckpoint)
 	}
-	db, err := sql.Open("sqlite", dsn)
+	counters := &sqlCounters{}
+	db, err := openTrackedSQLite(dsn, counters)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
@@ -218,6 +224,8 @@ func OpenSQLiteWithConfig(dbPath string, cfg PoolConfig) (*SQLiteStore, error) {
 		return &SQLiteStore{
 			db:          db,
 			rateBuckets: make(map[string]*memRateBucket, 256),
+			sqlStats:    counters,
+			cache:       newAuthCache(8192, 30*time.Second),
 		}, nil
 	}
 
@@ -233,7 +241,7 @@ func OpenSQLiteWithConfig(dbPath string, cfg PoolConfig) (*SQLiteStore, error) {
 		db.SetMaxIdleConns(1)
 		readCache := cfg.CacheSizeKB
 		readDSN := buildSQLiteDSN(dbPath, readCache, syncMode, cfg.JournalSizeLimit, cfg.WALAutoCheckpoint)
-		readDB, err = sql.Open("sqlite", readDSN)
+		readDB, err = openTrackedSQLite(readDSN, counters)
 		if err != nil {
 			_ = db.Close()
 			return nil, fmt.Errorf("open sqlite read pool: %w", err)
@@ -254,6 +262,8 @@ func OpenSQLiteWithConfig(dbPath string, cfg PoolConfig) (*SQLiteStore, error) {
 		db:          db,
 		readDB:      readDB,
 		rateBuckets: make(map[string]*memRateBucket, 256),
+		sqlStats:    counters,
+		cache:       newAuthCache(8192, 30*time.Second),
 	}, nil
 }
 
@@ -288,7 +298,21 @@ func (s *SQLiteStore) reader() *sql.DB {
 	return s.db
 }
 
+func (s *SQLiteStore) clearPreparedStmts() {
+	s.stmtMu.Lock()
+	if s.stmtGetRoute != nil {
+		_ = s.stmtGetRoute.Close()
+		s.stmtGetRoute = nil
+	}
+	if s.stmtListPending != nil {
+		_ = s.stmtListPending.Close()
+		s.stmtListPending = nil
+	}
+	s.stmtMu.Unlock()
+}
+
 func (s *SQLiteStore) Close() error {
+	s.clearPreparedStmts()
 	var err1, err2 error
 	if s.readDB != nil {
 		err1 = s.readDB.Close()
@@ -302,6 +326,31 @@ func (s *SQLiteStore) Close() error {
 	return err1
 }
 
+// SQLStats returns cumulative SQL statement counters separated by operation and table class.
+func (s *SQLiteStore) SQLStats() SQLSnapshot {
+	return s.sqlStats.snapshot()
+}
+
+// ResetSQLStats zeroes cumulative SQL statement counters for isolated benchmark/test phases.
+func (s *SQLiteStore) ResetSQLStats() {
+	s.sqlStats.reset()
+}
+
+// SetRouteCacheConfig adjusts maximum cached routes/push entries and entry TTL (0 disables caching).
+func (s *SQLiteStore) SetRouteCacheConfig(maxEntries int, ttl time.Duration) {
+	s.cache.configure(maxEntries, ttl)
+}
+
+// InvalidateRouteCache immediately purges cached authorization and push entries for routeID.
+func (s *SQLiteStore) InvalidateRouteCache(routeID string) {
+	s.cache.invalidateRoute(routeID)
+}
+
+// RouteCacheMetrics returns hit/miss/eviction metrics for route and push lookup caches.
+func (s *SQLiteStore) RouteCacheMetrics() RouteCacheStats {
+	return s.cache.stats()
+}
+
 func (s *SQLiteStore) Ping(ctx context.Context) error {
 	if err := s.db.PingContext(ctx); err != nil {
 		return err
@@ -313,6 +362,7 @@ func (s *SQLiteStore) Ping(ctx context.Context) error {
 }
 
 func (s *SQLiteStore) ApplyMigrationSQL(ctx context.Context, version int, sqlText string) error {
+	s.clearPreparedStmts()
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -464,20 +514,51 @@ func (s *SQLiteStore) CreateRoute(ctx context.Context, r Route) error {
 		}
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.cache.invalidateRoute(r.RouteID)
+	return nil
+}
+
+func (s *SQLiteStore) prepareGetRoute(ctx context.Context) (*sql.Stmt, error) {
+	s.stmtMu.Lock()
+	defer s.stmtMu.Unlock()
+	if s.stmtGetRoute != nil {
+		return s.stmtGetRoute, nil
+	}
+	st, err := s.reader().PrepareContext(ctx, `
+		SELECT route_id, owner_pubkey, write_digest, read_digest, push_digest, mode, quota_bytes, used_bytes, created_at_utc, last_active_utc, expires_at_utc
+		FROM routes WHERE route_id = ?`)
+	if err != nil {
+		return nil, err
+	}
+	s.stmtGetRoute = st
+	return st, nil
 }
 
 func (s *SQLiteStore) GetRoute(ctx context.Context, routeID string, now time.Time) (Route, error) {
+	if cached, cErr, ok := s.cache.getRoute(routeID, now); ok {
+		return cached, cErr
+	}
 	var r Route
-	err := s.reader().QueryRowContext(ctx, `
-		SELECT route_id, owner_pubkey, write_digest, read_digest, push_digest, mode, quota_bytes, used_bytes, created_at_utc, last_active_utc, expires_at_utc
-		FROM routes WHERE route_id = ?`, routeID,
-	).Scan(&r.RouteID, &r.OwnerPubKey, &r.WriteDigest, &r.ReadDigest, &r.PushDigest, &r.Mode, &r.QuotaBytes, &r.UsedBytes, &r.CreatedAtUTC, &r.LastActiveUTC, &r.ExpiresAtUTC)
+	var row *sql.Row
+	if st, err := s.prepareGetRoute(ctx); err == nil {
+		row = st.QueryRowContext(ctx, routeID)
+	} else {
+		row = s.reader().QueryRowContext(ctx, `
+			SELECT route_id, owner_pubkey, write_digest, read_digest, push_digest, mode, quota_bytes, used_bytes, created_at_utc, last_active_utc, expires_at_utc
+			FROM routes WHERE route_id = ?`, routeID,
+		)
+	}
+	err := row.Scan(&r.RouteID, &r.OwnerPubKey, &r.WriteDigest, &r.ReadDigest, &r.PushDigest, &r.Mode, &r.QuotaBytes, &r.UsedBytes, &r.CreatedAtUTC, &r.LastActiveUTC, &r.ExpiresAtUTC)
 	if errors.Is(err, sql.ErrNoRows) {
 		var t string
 		if tErr := s.reader().QueryRowContext(ctx, `SELECT route_id FROM revocation_tombstones WHERE route_id = ?`, routeID).Scan(&t); tErr == nil {
+			s.cache.putRoute(routeID, Route{}, ErrGone, now)
 			return Route{}, ErrGone
 		}
+		s.cache.putRoute(routeID, Route{}, ErrNotFound, now)
 		return Route{}, ErrNotFound
 	}
 	if err != nil {
@@ -485,8 +566,10 @@ func (s *SQLiteStore) GetRoute(ctx context.Context, routeID string, now time.Tim
 	}
 	exp, err := time.Parse(time.RFC3339Nano, r.ExpiresAtUTC)
 	if err == nil && !now.Before(exp) {
+		s.cache.putRoute(routeID, Route{}, ErrGone, now)
 		return Route{}, ErrGone
 	}
+	s.cache.putRoute(routeID, r, nil, now)
 	return r, nil
 }
 
@@ -571,7 +654,11 @@ func (s *SQLiteStore) RevokeRoute(ctx context.Context, routeID string, now time.
 	if err != nil {
 		return nil, err
 	}
-	return blobPaths, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.cache.invalidateRoute(routeID)
+	return blobPaths, nil
 }
 
 func (s *SQLiteStore) CreateInvite(ctx context.Context, inv Invitation) error {
@@ -823,12 +910,31 @@ func (s *SQLiteStore) ListPendingEnvelopesBounded(
 		maxBytes = 512 * 1024
 	}
 	nowStr := now.UTC().Format(time.RFC3339Nano)
-	rows, err := s.reader().QueryContext(ctx, `
-		SELECT seq, route_id, delivery_id, payload_ciphertext, payload_sha256, created_at_utc, expires_at_utc
-		FROM envelopes
-		WHERE route_id = ? AND seq > ? AND expires_at_utc > ?
-		ORDER BY seq ASC
-		LIMIT ?`, routeID, afterSeq, nowStr, maxRows+1)
+	var rows *sql.Rows
+	var err error
+	s.stmtMu.Lock()
+	if s.stmtListPending == nil {
+		if st, pErr := s.reader().PrepareContext(ctx, `
+			SELECT seq, route_id, delivery_id, payload_ciphertext, payload_sha256, created_at_utc, expires_at_utc
+			FROM envelopes
+			WHERE route_id = ? AND seq > ? AND expires_at_utc > ?
+			ORDER BY seq ASC
+			LIMIT ?`); pErr == nil {
+			s.stmtListPending = st
+		}
+	}
+	st := s.stmtListPending
+	s.stmtMu.Unlock()
+	if st != nil {
+		rows, err = st.QueryContext(ctx, routeID, afterSeq, nowStr, maxRows+1)
+	} else {
+		rows, err = s.reader().QueryContext(ctx, `
+			SELECT seq, route_id, delivery_id, payload_ciphertext, payload_sha256, created_at_utc, expires_at_utc
+			FROM envelopes
+			WHERE route_id = ? AND seq > ? AND expires_at_utc > ?
+			ORDER BY seq ASC
+			LIMIT ?`, routeID, afterSeq, nowStr, maxRows+1)
+	}
 	if err != nil {
 		return nil, false, err
 	}
@@ -1061,6 +1167,9 @@ func (s *SQLiteStore) UpsertPushMapping(ctx context.Context, p PushMapping) erro
 		VALUES(?, ?, ?, ?, ?, ?)`,
 		p.RouteID, p.Platform, p.TokenOpaque, boolToInt(p.PushEnabled), p.UpdatedAt, p.ExpiresAt,
 	)
+	if err == nil {
+		s.cache.invalidatePush(p.RouteID)
+	}
 	return err
 }
 
@@ -1068,10 +1177,20 @@ func (s *SQLiteStore) DeletePushMapping(ctx context.Context, routeID string) err
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	_, err := s.db.ExecContext(ctx, `DELETE FROM push_mappings WHERE route_id = ?`, routeID)
+	if err == nil {
+		s.cache.invalidatePush(routeID)
+	}
 	return err
 }
 
 func (s *SQLiteStore) GetPushMapping(ctx context.Context, routeID string) (PushMapping, error) {
+	now := time.Now().UTC()
+	if cached, found, ok := s.cache.getPush(routeID, now); ok {
+		if !found {
+			return PushMapping{}, ErrNotFound
+		}
+		return cached, nil
+	}
 	var p PushMapping
 	var enabled int
 	err := s.reader().QueryRowContext(ctx, `
@@ -1079,10 +1198,15 @@ func (s *SQLiteStore) GetPushMapping(ctx context.Context, routeID string) (PushM
 		FROM push_mappings WHERE route_id = ?`, routeID,
 	).Scan(&p.RouteID, &p.Platform, &p.TokenOpaque, &enabled, &p.UpdatedAt, &p.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {
+		s.cache.putPush(routeID, PushMapping{}, false, now)
 		return PushMapping{}, ErrNotFound
 	}
+	if err != nil {
+		return PushMapping{}, err
+	}
 	p.PushEnabled = enabled == 1
-	return p, err
+	s.cache.putPush(routeID, p, true, now)
+	return p, nil
 }
 
 func (s *SQLiteStore) CreateReport(ctx context.Context, rc ReportCase) error {
@@ -1245,7 +1369,11 @@ func (s *SQLiteStore) SweepExpired(ctx context.Context, now time.Time) ([]string
 		}
 	}
 
-	return expiredBlobPaths, tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.cache.invalidateAll()
+	return expiredBlobPaths, nil
 }
 
 func (s *SQLiteStore) SaveAttestationChallenge(ctx context.Context, nonce, createdAtUTC, expiresAtUTC string) error {

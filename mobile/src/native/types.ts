@@ -63,9 +63,11 @@ export interface OpaqueContactSummary {
 }
 
 export type MessageDeliveryStatus =
-  | 'queued'
-  | 'sent'
+  | 'sending'
+  | 'awaiting_ack'
   | 'delivered'
+  | 'queued'
+  | 'delivery_uncertain'
   | 'failed'
   | 'expired';
 

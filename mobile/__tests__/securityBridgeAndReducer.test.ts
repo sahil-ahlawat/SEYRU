@@ -159,16 +159,24 @@ describe('appReducer privacy & lifecycle invariants (P01-P05, S02)', () => {
     expect(backToInbox.draftTextByRoute['r-1']).toBeUndefined();
   });
 
-  test('maximum mode enforces relayCallsDefault=true (S04)', () => {
-    const state = appReducer(initialAppState, {
-      type: 'IDENTITY_INITIALIZED',
-      guard: makeSnap({ state: 'VISIBLE', mode: 'maximum', sessionGeneration: 2 }),
-    });
-    const updated = appReducer(state, {
-      type: 'SET_PREFERENCE',
-      key: 'relayCallsDefault',
-      value: false,
-    });
-    expect(updated.relayCallsDefault).toBe(true);
+  test('high and maximum modes enforce relayCallsDefault=true and disable directConnectionEnabled (S04)', () => {
+    for (const mode of ['high', 'maximum'] as const) {
+      const state = appReducer(initialAppState, {
+        type: 'IDENTITY_INITIALIZED',
+        guard: makeSnap({ state: 'VISIBLE', mode, sessionGeneration: 2 }),
+      });
+      const updatedRelay = appReducer(state, {
+        type: 'SET_PREFERENCE',
+        key: 'relayCallsDefault',
+        value: false,
+      });
+      const updatedDirect = appReducer(updatedRelay, {
+        type: 'SET_PREFERENCE',
+        key: 'directConnectionEnabled',
+        value: true,
+      });
+      expect(updatedDirect.relayCallsDefault).toBe(true);
+      expect(updatedDirect.directConnectionEnabled).toBe(false);
+    }
   });
 });

@@ -38,6 +38,8 @@ function parseArgs(argv) {
     poolCompare: true,
     attempt2000: false,
     natCheck: false,
+    v2Profile: false,
+    heartbeatCheck: false,
   };
   for (const raw of argv) {
     if (raw.startsWith('--stages=')) {
@@ -60,6 +62,10 @@ function parseArgs(argv) {
       args.attempt2000 = true;
     } else if (raw === '--nat-check') {
       args.natCheck = true;
+    } else if (raw === '--v2-profile') {
+      args.v2Profile = true;
+    } else if (raw === '--heartbeat-check') {
+      args.heartbeatCheck = true;
     }
   }
   return args;
@@ -114,6 +120,9 @@ class RawMuxSocket {
     this.socket = null;
     this.buf = Buffer.alloc(0);
     this.paused = false;
+    this.bytesRx = 0;
+    this.bytesTx = 0;
+    this.pingsRx = 0;
   }
 
   connect() {
@@ -139,6 +148,7 @@ class RawMuxSocket {
           this.drainFrames();
         }
         netSock.on('data', (chunk) => {
+          this.bytesRx += chunk.length;
           this.buf = Buffer.concat([this.buf, chunk]);
           this.drainFrames();
         });
@@ -181,7 +191,9 @@ class RawMuxSocket {
     for (let i = 0; i < payload.length; i++) {
       masked[i] = payload[i] ^ mask[i & 3];
     }
-    this.socket.write(Buffer.concat([hdr, masked]));
+    const outBuf = Buffer.concat([hdr, masked]);
+    this.bytesTx += outBuf.length;
+    this.socket.write(outBuf);
   }
 
   drainFrames() {
@@ -204,6 +216,7 @@ class RawMuxSocket {
       this.buf = this.buf.subarray(off + len);
       const opcode = b0 & 0x0f;
       if (opcode === 0x9) {
+        this.pingsRx += 1;
         // Respond to WS Ping with masked Pong
         const mask = crypto.randomBytes(4);
         const hdr = Buffer.alloc(6);
@@ -212,7 +225,9 @@ class RawMuxSocket {
         mask.copy(hdr, 2);
         const m = Buffer.allocUnsafe(payload.length);
         for (let i = 0; i < payload.length; i++) m[i] = payload[i] ^ mask[i & 3];
-        this.socket.write(Buffer.concat([hdr, m]));
+        const pongBuf = Buffer.concat([hdr, m]);
+        this.bytesTx += pongBuf.length;
+        this.socket.write(pongBuf);
         continue;
       }
       if (opcode === 0x1) {
@@ -240,13 +255,14 @@ async function startServer(serverBin, tmpDir, extraEnv = {}) {
   const child = spawn(serverBin, [], {
     env: {
       ...process.env,
+      GOMAXPROCS: '1',
       SEYRU_LISTEN_ADDR: `127.0.0.1:${port}`,
       SEYRU_ADMIN_ADDR: `127.0.0.1:${adminPort}`,
       SEYRU_DB_PATH: dbPath,
       SEYRU_BLOB_DIR: blobDir,
       SEYRU_ATTESTATION_MODE: 'dev_isolated',
       SEYRU_GOMEMLIMIT_MIB: '384',
-      SEYRU_MAX_ACTIVE_STREAMS: '4096',
+      SEYRU_MAX_ACTIVE_STREAMS: '12000',
       ...extraEnv,
     },
     stdio: 'ignore',
@@ -502,6 +518,7 @@ async function runStage(serverBin, deviceCount, routesPerDevice, ratePerSec, dur
                     routeId: r.routeId,
                     readCapability: r.readCapability,
                     afterSeq: 0,
+                    liveActive: true,
                   })),
                 });
               } else if (frame.type === 'subscribe_result') {
@@ -523,9 +540,15 @@ async function runStage(serverBin, deviceCount, routesPerDevice, ratePerSec, dur
                 } else {
                   deliveredSet.add(did);
                 }
-                const route = dev.chanMap.get(frame.channel);
-                if (route) {
-                  pendingAckMap.set(did, route);
+                if (frame.channel) {
+                  ws.sendJSON({
+                    type: 'ack',
+                    channel: frame.channel,
+                    deliveryIds: [did],
+                  });
+                } else {
+                  const route = dev.chanMap.get(frame.channel);
+                  if (route) pendingAckMap.set(did, route);
                 }
               }
             });
@@ -680,10 +703,15 @@ async function runStage(serverBin, deviceCount, routesPerDevice, ratePerSec, dur
       ackP95Ms: Number(percentile(ackLatencies, 0.95).toFixed(1)),
       rssMiB: Number(proc.rssMiB.toFixed(1)),
       hwmMiB: Number(proc.hwmMiB.toFixed(1)),
+      heapMiB: Number(((adminJson.runtime?.heapAllocBytes ?? 0) / (1024 * 1024)).toFixed(1)),
+      goroutines: adminJson.runtime?.goroutines ?? 0,
       fds: proc.fds,
       cpuSec: Number(proc.cpuSec.toFixed(2)),
       dbMiB: Number(sizes.dbMiB.toFixed(2)),
       walMiB: Number(sizes.walMiB.toFixed(2)),
+      sql: adminJson.sql ?? null,
+      liveRelay: adminJson.liveRelay ?? null,
+      routeCache: adminJson.routeCache ?? null,
     };
     console.log(JSON.stringify(summary));
     return summary;
@@ -782,11 +810,402 @@ async function runNATGroupCheck(serverBin, sharedIP = '203.0.113.99') {
   }
 }
 
+async function createRoutesFast(agent, port, count, mode = 'high') {
+  const pubB64 = crypto.randomBytes(32).toString('base64url');
+  const out = new Array(count);
+  let nextIdx = 0;
+  const workers = Array.from({ length: Math.min(24, count) }, async () => {
+    while (true) {
+      const idx = nextIdx++;
+      if (idx >= count) break;
+      const res = await httpAgentRequest(
+        agent,
+        port,
+        'POST',
+        '/v1/routes',
+        { 'x-real-ip': `198.51.${Math.floor(idx / 200) % 250}.${(idx % 200) + 1}` },
+        { ownerPubKey: pubB64, mode },
+      );
+      if (res.status === 201) out[idx] = res.body;
+    }
+  });
+  await Promise.all(workers);
+  return out.filter(Boolean);
+}
+
+async function runV2Profile(serverBin) {
+  console.log('\n=== V2 OCI Profile Benchmark (GOMAXPROCS=1, GOMEMLIMIT=384MiB) ===');
+
+  // 1. Baseline & Workload A (1,000 registered disconnected routes)
+  {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'seyru-v2-base-'));
+    const srv = await startServer(serverBin, tmpDir, {});
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 64 });
+    try {
+      await new Promise((r) => setTimeout(r, 250));
+      const baseAdmin = await (await fetch(`${srv.adminUrl}/admin/v1/metrics?fast=1`)).json();
+      const baseProc = readProcStats(srv.child.pid);
+      console.log(
+        JSON.stringify({
+          workload: 'baseline_idle',
+          rssMiB: Number(baseProc.rssMiB.toFixed(2)),
+          heapMiB: Number(((baseAdmin.runtime?.heapAllocBytes ?? 0) / (1024 * 1024)).toFixed(2)),
+          goroutines: baseAdmin.runtime?.goroutines ?? 0,
+          fds: baseProc.fds,
+        }),
+      );
+
+      await createRoutesFast(agent, srv.port, 1000, 'high');
+      const beforeAdmin = await (await fetch(`${srv.adminUrl}/admin/v1/metrics?fast=1`)).json();
+      await new Promise((r) => setTimeout(r, 1500));
+      const afterAdmin = await (await fetch(`${srv.adminUrl}/admin/v1/metrics`)).json();
+      const disProc = readProcStats(srv.child.pid);
+      console.log(
+        JSON.stringify({
+          workload: 'A_disconnected_1000_routes',
+          activeRoutes: afterAdmin.store?.activeRoutes ?? 0,
+          activeStreams: afterAdmin.counters?.activeStreams ?? 0,
+          rssMiB: Number(disProc.rssMiB.toFixed(2)),
+          heapMiB: Number(((afterAdmin.runtime?.heapAllocBytes ?? 0) / (1024 * 1024)).toFixed(2)),
+          goroutines: afterAdmin.runtime?.goroutines ?? 0,
+          fds: disProc.fds,
+          idleSqlDelta:
+            (afterAdmin.sql?.select_total ?? 0) -
+            (beforeAdmin.sql?.select_total ?? 0) +
+            ((afterAdmin.sql?.insert_total ?? 0) - (beforeAdmin.sql?.insert_total ?? 0)),
+        }),
+      );
+    } finally {
+      agent.destroy();
+      srv.child.kill('SIGTERM');
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  // 2. Workloads B/C/D: Idle scaling across device tiers & 1/50/100 subscriptions + Heartbeat BW
+  //    Uses NORMAL SQLite during initial setup ONLY for bulk 500x100 route seeding speed, then FULL is benchmarked separately in E/F.
+  for (const [tierLabel, devicesTarget, subsPerDev, pingMs, syncMode] of [
+    ['B_idle_100x1_heartbeat', 100, 1, 600, 'FULL'],
+    ['C_idle_500x50', 500, 50, 45000, 'NORMAL'],
+    ['D_idle_500x100', 500, 100, 45000, 'NORMAL'],
+    ['C_idle_1000x50', 1000, 50, 45000, 'NORMAL'],
+    ['B_idle_2000x1', 2000, 1, 45000, 'NORMAL'],
+    ['B_idle_5000x1', 5000, 1, 45000, 'NORMAL'],
+  ]) {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), `seyru-v2-${tierLabel}-`));
+    const srv = await startServer(serverBin, tmpDir, {
+      SEYRU_STREAM_PING_MS: String(pingMs),
+      SEYRU_STREAM_PONG_TIMEOUT_MS: '5000',
+      SEYRU_SQLITE_SYNCHRONOUS: syncMode,
+    });
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 64 });
+    try {
+      const totalRoutes = devicesTarget * subsPerDev;
+      const flatRoutes = await createRoutesFast(agent, srv.port, totalRoutes, 'high');
+      const devices = [];
+      for (let d = 0; d < devicesTarget; d++) {
+        devices.push(flatRoutes.slice(d * subsPerDev, (d + 1) * subsPerDev));
+      }
+
+      const preConnProc = readProcStats(srv.child.pid);
+      const sockets = [];
+      let failedConnects = 0;
+      for (let off = 0; off < devices.length; off += 100) {
+        const chunk = devices.slice(off, off + 100);
+        await Promise.all(
+          chunk.map((routes, j) =>
+            new Promise((resolve) => {
+              let settled = false;
+              const done = () => {
+                if (!settled) {
+                  settled = true;
+                  resolve();
+                }
+              };
+              const lastBatchStart = Math.floor(Math.max(0, routes.length - 1) / 64) * 64;
+              const ws = new RawMuxSocket(srv.port, (f) => {
+                if (f.type === 'hello_ok') {
+                  for (let s = 0; s < routes.length; s += 64) {
+                    ws.sendJSON({
+                      type: 'subscribe',
+                      requestId: `s-${off + j}-${s}`,
+                      subscriptions: routes.slice(s, s + 64).map((r) => ({
+                        routeId: r.routeId,
+                        readCapability: r.readCapability,
+                        afterSeq: 0,
+                        liveActive: true,
+                      })),
+                    });
+                  }
+                  if (routes.length === 0) done();
+                } else if (f.type === 'subscribe_result') {
+                  if (routes.length <= 64 || f.requestId.endsWith(`-${lastBatchStart}`)) {
+                    done();
+                  }
+                }
+              });
+              ws.connect()
+                .then(() => {
+                  sockets.push(ws);
+                  ws.sendJSON({ type: 'hello', version: 1 });
+                })
+                .catch(() => {
+                  failedConnects += 1;
+                  done();
+                });
+            }),
+          ),
+        );
+      }
+
+      // Let initial connect catch-up queries drain completely before measuring idle window
+      await new Promise((r) => setTimeout(r, subsPerDev >= 50 ? 2200 : 1000));
+      for (const s of sockets) {
+        s.bytesRx = 0;
+        s.bytesTx = 0;
+        s.pingsRx = 0;
+      }
+      const snapA = await (await fetch(`${srv.adminUrl}/admin/v1/metrics?fast=1`)).json();
+      const idleWinMs = pingMs === 600 ? 2600 : 2000;
+      await new Promise((r) => setTimeout(r, idleWinMs));
+      const snapB = await (await fetch(`${srv.adminUrl}/admin/v1/metrics?fast=1`)).json();
+      const postProc = readProcStats(srv.child.pid);
+
+      const sqlDelta =
+        (snapB.sql?.select_total ?? 0) -
+        (snapA.sql?.select_total ?? 0) +
+        ((snapB.sql?.insert_total ?? 0) - (snapA.sql?.insert_total ?? 0)) +
+        ((snapB.sql?.update_total ?? 0) - (snapA.sql?.update_total ?? 0)) +
+        ((snapB.sql?.delete_total ?? 0) - (snapA.sql?.delete_total ?? 0));
+
+      let totalPings = 0;
+      let totalWireBytes = 0;
+      for (const s of sockets) {
+        totalPings += s.pingsRx;
+        totalWireBytes += s.bytesRx + s.bytesTx;
+      }
+      const bytesPerPingCycle = totalPings > 0 ? totalWireBytes / totalPings : 0;
+      const estHeartbeatBytesPerHrAt45s =
+        totalPings > 0 ? Math.round(bytesPerPingCycle * (3600 / 45)) : 0;
+
+      const deltaRssKiB = Math.max(0, (postProc.rssMiB - preConnProc.rssMiB) * 1024);
+      console.log(
+        JSON.stringify({
+          workload: tierLabel,
+          devicesConnected: sockets.length,
+          failedConnects,
+          subsPerDevice: subsPerDev,
+          rssMiB: Number(postProc.rssMiB.toFixed(1)),
+          heapMiB: Number(((snapB.runtime?.heapAllocBytes ?? 0) / (1024 * 1024)).toFixed(1)),
+          goroutines: snapB.runtime?.goroutines ?? 0,
+          fds: postProc.fds,
+          rssKiBPerConnectedDevice: sockets.length > 0 ? Number((deltaRssKiB / sockets.length).toFixed(2)) : 0,
+          idleSqlDeltaDuringWindow: sqlDelta,
+          observedPingsTotal: totalPings,
+          measuredWindowWireBytes: totalWireBytes,
+          bytesPerPingCycle: Number(bytesPerPingCycle.toFixed(2)),
+          estHeartbeatBytesPerHrAt45s,
+        }),
+      );
+      sockets.forEach((s) => s.close());
+      if (failedConnects > 0 || postProc.rssMiB > 550) {
+        console.log(`Stopping higher idle tiers cleanly at ${tierLabel} (RSS=${postProc.rssMiB.toFixed(1)}MiB, failed=${failedConnects})`);
+        break;
+      }
+    } finally {
+      agent.destroy();
+      srv.child.kill('SIGTERM');
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  // 3. Workload E (Online-first 0-SQL messaging) & Workload F (Offline durable SQLite + ACK) under FULL sync
+  {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'seyru-v2-ef-'));
+    const srv = await startServer(serverBin, tmpDir, {
+      SEYRU_SQLITE_SYNCHRONOUS: 'FULL',
+    });
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 64 });
+    try {
+      const onlineRoutes = await createRoutesFast(agent, srv.port, 100, 'high');
+      const offlineRoutes = await createRoutesFast(agent, srv.port, 50, 'standard');
+      const sockets = [];
+      const deliveredTimes = new Map();
+      const latenciesOnline = [];
+      await Promise.all(
+        onlineRoutes.map(
+          (rt, idx) =>
+            new Promise((resolve) => {
+              const ws = new RawMuxSocket(srv.port, (f) => {
+                if (f.type === 'hello_ok') {
+                  ws.sendJSON({
+                    type: 'subscribe',
+                    requestId: `e-${idx}`,
+                    subscriptions: [{ routeId: rt.routeId, readCapability: rt.readCapability, afterSeq: 0, liveActive: true }],
+                  });
+                } else if (f.type === 'subscribe_result') {
+                  resolve();
+                } else if (f.type === 'envelope') {
+                  const t0 = deliveredTimes.get(f.deliveryId);
+                  if (t0 !== undefined) latenciesOnline.push(performance.now() - t0);
+                  ws.sendJSON({ type: 'ack', channel: f.channel, deliveryIds: [f.deliveryId] });
+                }
+              });
+              sockets.push(ws);
+              ws.connect().then(() => ws.sendJSON({ type: 'hello', version: 1 }));
+            }),
+        ),
+      );
+      await new Promise((r) => setTimeout(r, 400));
+
+      const sqlBeforeE = (await (await fetch(`${srv.adminUrl}/admin/v1/metrics?fast=1`)).json()).sql;
+      const payload = crypto.randomBytes(512).toString('base64');
+      const tE0 = performance.now();
+      for (let i = 0; i < 400; i++) {
+        const rt = onlineRoutes[i % onlineRoutes.length];
+        const did = `e-online-${i}`;
+        deliveredTimes.set(did, performance.now());
+        await httpAgentRequest(
+          agent,
+          srv.port,
+          'POST',
+          '/v1/envelopes',
+          { authorization: `Bearer ${rt.writeCapability}` },
+          { routeId: rt.routeId, deliveryId: did, payloadBase64: payload },
+        );
+      }
+      await new Promise((r) => setTimeout(r, 300));
+      const eDurSec = (performance.now() - tE0) / 1000;
+      const metricsE = await (await fetch(`${srv.adminUrl}/admin/v1/metrics?fast=1`)).json();
+      latenciesOnline.sort((a, b) => a - b);
+      console.log(
+        JSON.stringify({
+          workload: 'E_online_live_relay_400msgs',
+          msgsPerSec: Number((400 / eDurSec).toFixed(1)),
+          deliveryLagP50Ms: Number(percentile(latenciesOnline, 0.5).toFixed(2)),
+          deliveryLagP95Ms: Number(percentile(latenciesOnline, 0.95).toFixed(2)),
+          deliveryLagP99Ms: Number(percentile(latenciesOnline, 0.99).toFixed(2)),
+          sqlSelectDelta: (metricsE.sql?.select_total ?? 0) - (sqlBeforeE?.select_total ?? 0),
+          sqlInsertDelta: (metricsE.sql?.insert_total ?? 0) - (sqlBeforeE?.insert_total ?? 0),
+          sqlUpdateDelta: (metricsE.sql?.update_total ?? 0) - (sqlBeforeE?.update_total ?? 0),
+          sqlDeleteDelta: (metricsE.sql?.delete_total ?? 0) - (sqlBeforeE?.delete_total ?? 0),
+          onlineAcked: metricsE.liveRelay?.online_acked ?? 0,
+        }),
+      );
+
+      // Workload F: 200 offline Standard messages -> persisted -> reconnected -> drained & ACKed
+      const sqlBeforeF = metricsE.sql;
+      for (let i = 0; i < 200; i++) {
+        const rt = offlineRoutes[i % offlineRoutes.length];
+        await httpAgentRequest(
+          agent,
+          srv.port,
+          'POST',
+          '/v1/envelopes',
+          { authorization: `Bearer ${rt.writeCapability}` },
+          { routeId: rt.routeId, deliveryId: `f-off-${i}`, payloadBase64: payload },
+        );
+      }
+      const metricsAfterOffPost = await (await fetch(`${srv.adminUrl}/admin/v1/metrics?fast=1`)).json();
+      const sizesF = fileSizes(srv.dbPath);
+      console.log(
+        JSON.stringify({
+          workload: 'F_offline_sqlite_200msgs',
+          sqlSelectDelta: (metricsAfterOffPost.sql?.select_total ?? 0) - (sqlBeforeF?.select_total ?? 0),
+          sqlInsertDelta: (metricsAfterOffPost.sql?.insert_total ?? 0) - (sqlBeforeF?.insert_total ?? 0),
+          sqlUpdateDelta: (metricsAfterOffPost.sql?.update_total ?? 0) - (sqlBeforeF?.update_total ?? 0),
+          sqlDeleteDelta: (metricsAfterOffPost.sql?.delete_total ?? 0) - (sqlBeforeF?.delete_total ?? 0),
+          walMiB: Number(sizesF.walMiB.toFixed(3)),
+        }),
+      );
+      sockets.forEach((s) => s.close());
+    } finally {
+      agent.destroy();
+      srv.child.kill('SIGTERM');
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+}
+
+async function runHeartbeatCheck(serverBin) {
+  console.log('\n=== Idle WebSocket Heartbeat Wire Bytes Check (100 idle sockets, SEYRU_STREAM_PING_MS=500) ===');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'seyru-hb-'));
+  const srv = await startServer(serverBin, tmpDir, {
+    SEYRU_STREAM_PING_MS: '500',
+    SEYRU_STREAM_PONG_TIMEOUT_MS: '5000',
+  });
+  const agent = new http.Agent({ keepAlive: true, maxSockets: 64 });
+  try {
+    const routes = await createRoutesFast(agent, srv.port, 100, 'high');
+    const sockets = await Promise.all(
+      routes.map(
+        (r, i) =>
+          new Promise((resolve) => {
+            const ws = new RawMuxSocket(srv.port, (f) => {
+              if (f.type === 'hello_ok') {
+                ws.sendJSON({
+                  type: 'subscribe',
+                  requestId: `hb-${i}`,
+                  subscriptions: [{ routeId: r.routeId, readCapability: r.readCapability, afterSeq: 0, liveActive: true }],
+                });
+              } else if (f.type === 'subscribe_result') {
+                resolve(ws);
+              }
+            });
+            ws.connect().then(() => ws.sendJSON({ type: 'hello', version: 1 }));
+          }),
+      ),
+    );
+    await new Promise((r) => setTimeout(r, 800));
+    for (const s of sockets) {
+      s.bytesRx = 0;
+      s.bytesTx = 0;
+      s.pingsRx = 0;
+    }
+    const snapA = await (await fetch(`${srv.adminUrl}/admin/v1/metrics?fast=1`)).json();
+    await new Promise((r) => setTimeout(r, 2200));
+    const snapB = await (await fetch(`${srv.adminUrl}/admin/v1/metrics?fast=1`)).json();
+    let totalPings = 0;
+    let totalBytes = 0;
+    for (const s of sockets) {
+      totalPings += s.pingsRx;
+      totalBytes += s.bytesRx + s.bytesTx;
+    }
+    const sqlDelta =
+      (snapB.sql?.select_total ?? 0) - (snapA.sql?.select_total ?? 0) +
+      ((snapB.sql?.insert_total ?? 0) - (snapA.sql?.insert_total ?? 0)) +
+      ((snapB.sql?.update_total ?? 0) - (snapA.sql?.update_total ?? 0)) +
+      ((snapB.sql?.delete_total ?? 0) - (snapA.sql?.delete_total ?? 0));
+    const bytesPerCycle = totalPings > 0 ? totalBytes / totalPings : 0;
+    console.log(JSON.stringify({
+      idleSockets: sockets.length,
+      observedPingsTotal: totalPings,
+      measuredWindowWireBytes: totalBytes,
+      bytesPerPingCycle: Number(bytesPerCycle.toFixed(2)),
+      projectedBytesPerDeviceHrAt45s: Math.round(bytesPerCycle * (3600 / 45)),
+      idleSqlDelta: sqlDelta,
+    }));
+    sockets.forEach((s) => s.close());
+  } finally {
+    agent.destroy();
+    srv.child.kill('SIGTERM');
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   const serverBin = process.env.SEYRU_SERVER_BIN || path.join(repoRoot, 'server', 'bin', 'seyru-server');
   assert.ok(fs.existsSync(serverBin), `Missing compiled server binary at ${serverBin}`);
 
+  if (args.heartbeatCheck) {
+    await runHeartbeatCheck(serverBin);
+    return;
+  }
+  if (args.v2Profile) {
+    await runV2Profile(serverBin);
+    return;
+  }
   if (args.poolCompare) {
     await runPoolComparison(serverBin);
   }

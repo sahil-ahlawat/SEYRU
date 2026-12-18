@@ -34,14 +34,18 @@ type muxSubscribeItem struct {
 }
 
 type muxInboundFrame struct {
-	Type          string             `json:"type"`
-	Version       int                `json:"version"`
-	RequestID     string             `json:"requestId"`
-	ID            string             `json:"id"`
-	Subscriptions []muxSubscribeItem `json:"subscriptions"`
-	Channels      []string           `json:"channels"`
-	Channel       string             `json:"channel"`
-	Active        bool               `json:"active"`
+	Type            string             `json:"type"`
+	Version         int                `json:"version"`
+	RequestID       string             `json:"requestId"`
+	ID              string             `json:"id"`
+	Subscriptions   []muxSubscribeItem `json:"subscriptions"`
+	Channels        []string           `json:"channels"`
+	Channel         string             `json:"channel"`
+	Active          bool               `json:"active"`
+	DeliveryIDs     []string           `json:"deliveryIds"`
+	RouteID         string             `json:"routeId"`
+	WriteCapability string             `json:"writeCapability"`
+	Typing          bool               `json:"typing"`
 }
 
 type muxSubscribeResult struct {
@@ -73,8 +77,11 @@ func (s *Server) handleMux(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(maxWSReadBytes)
 	defer func() {
-		s.hub.removeSession(sess)
+		orphaned := s.hub.removeSession(sess)
 		_ = conn.Close(websocket.StatusNormalClosure, "closed")
+		for _, rid := range orphaned {
+			s.liveRelay.FallbackRoute(rid)
+		}
 	}()
 
 	s.metrics.ActiveStreams.Add(1)
@@ -105,6 +112,7 @@ func (s *Server) runMuxReader(sess *deliverySession, conn *websocket.Conn, authe
 		if err != nil {
 			return
 		}
+		sess.touchTraffic()
 		if msgType != websocket.MessageText {
 			s.pushControlJSON(sess, map[string]any{"type": "error", "error": "unsupported_frame_type"})
 			return
@@ -149,13 +157,20 @@ func (s *Server) runMuxReader(sess *deliverySession, conn *websocket.Conn, authe
 			}
 		case "unsubscribe":
 			removed := make([]string, 0, len(frame.Channels))
+			var orphaned []string
 			for _, ch := range frame.Channels {
 				if ch == "" {
 					continue
 				}
-				if _, ok := s.hub.unsubscribeHandle(sess, ch); ok {
+				if rid, ok := s.hub.unsubscribeHandle(sess, ch); ok {
 					removed = append(removed, ch)
+					if !s.hub.hasActiveSubscriber(rid) {
+						orphaned = append(orphaned, rid)
+					}
 				}
+			}
+			for _, rid := range orphaned {
+				s.liveRelay.FallbackRoute(rid)
 			}
 			s.pushControlJSON(sess, map[string]any{
 				"type":      "unsubscribe_ok",
@@ -164,8 +179,52 @@ func (s *Server) runMuxReader(sess *deliverySession, conn *websocket.Conn, authe
 			})
 		case "set_live":
 			if frame.Channel != "" {
-				s.hub.setLiveActive(sess, frame.Channel, frame.Active)
+				if rid, becameInactive := s.hub.setLiveActive(sess, frame.Channel, frame.Active); becameInactive {
+					s.liveRelay.FallbackRoute(rid)
+				}
 			}
+		case "ack":
+			routeID, ok := s.hub.resolveChannelRoute(sess, frame.Channel)
+			if !ok {
+				s.pushControlJSON(sess, map[string]any{
+					"type":      "error",
+					"requestId": frame.RequestID,
+					"error":     "unknown_channel",
+				})
+				continue
+			}
+			acked, ackErr := s.acknowledgeRoute(sess.ctx, routeID, frame.DeliveryIDs)
+			if ackErr != nil {
+				s.pushControlJSON(sess, map[string]any{
+					"type":      "error",
+					"requestId": frame.RequestID,
+					"error":     "ack_failed",
+				})
+				continue
+			}
+			s.pushControlJSON(sess, map[string]any{
+				"type":         "ack_ok",
+				"requestId":    frame.RequestID,
+				"channel":      frame.Channel,
+				"acknowledged": acked,
+			})
+		case "typing":
+			if frame.RouteID == "" || frame.WriteCapability == "" {
+				continue
+			}
+			route, err := s.store.GetRoute(sess.ctx, frame.RouteID, time.Now().UTC())
+			if err != nil || !auth.VerifyTokenDigest(s.cfg.CapabilityHMAC, frame.WriteCapability, route.WriteDigest) {
+				continue
+			}
+			typingState := frame.Typing
+			s.hub.pushEphemeralToRoute(frame.RouteID, func(ch string) []byte {
+				b, _ := json.Marshal(map[string]any{
+					"type":    "typing",
+					"channel": ch,
+					"typing":  typingState,
+				})
+				return b
+			})
 		default:
 			s.pushControlJSON(sess, map[string]any{"type": "error", "error": "unknown_frame_type"})
 		}
@@ -184,6 +243,7 @@ func (s *Server) processMuxSubscribeBatch(sess *deliverySession, reqID string, i
 
 	now := time.Now().UTC()
 	results := make([]muxSubscribeResult, 0, len(items))
+	activatedRoutes := make([]string, 0, len(items))
 	for _, it := range items {
 		if it.RouteID == "" || it.ReadCapability == "" {
 			results = append(results, muxSubscribeResult{
@@ -215,7 +275,7 @@ func (s *Server) processMuxSubscribeBatch(sess *deliverySession, reqID string, i
 			continue
 		}
 
-		handle, subErr := s.hub.subscribe(sess, route, afterSeq, it.LiveActive)
+		handle, subErr := s.hub.subscribeDeferred(sess, route, afterSeq, it.LiveActive)
 		if subErr != nil {
 			code := "subscribe_failed"
 			switch {
@@ -231,6 +291,7 @@ func (s *Server) processMuxSubscribeBatch(sess *deliverySession, reqID string, i
 			})
 			continue
 		}
+		activatedRoutes = append(activatedRoutes, it.RouteID)
 		results = append(results, muxSubscribeResult{
 			RouteID: it.RouteID,
 			OK:      true,
@@ -239,11 +300,15 @@ func (s *Server) processMuxSubscribeBatch(sess *deliverySession, reqID string, i
 		})
 	}
 
-	return s.pushControlJSON(sess, map[string]any{
+	ok := s.pushControlJSON(sess, map[string]any{
 		"type":      "subscribe_result",
 		"requestId": reqID,
 		"results":   results,
 	})
+	if ok {
+		s.hub.activateSubscribed(sess, activatedRoutes)
+	}
+	return ok
 }
 
 func (s *Server) pushControlJSON(sess *deliverySession, payload any) bool {
@@ -268,6 +333,7 @@ func (s *Server) runLegacyStreamReader(sess *deliverySession, conn *websocket.Co
 		if err != nil {
 			return
 		}
+		sess.touchTraffic()
 		if msgType == websocket.MessageText && len(raw) <= 256 {
 			var ctl struct {
 				Type string `json:"type"`
@@ -280,19 +346,26 @@ func (s *Server) runLegacyStreamReader(sess *deliverySession, conn *websocket.Co
 	}
 }
 
-// runSessionWriter owns all outbound writes & keepalive pings on one WebSocket connection.
+// runSessionWriter owns all outbound writes & adaptive jittered keepalive pings on one WebSocket connection.
 func (s *Server) runSessionWriter(sess *deliverySession, conn *websocket.Conn) {
 	pingInterval := s.cfg.StreamPingInterval
 	if pingInterval <= 0 {
-		pingInterval = 25 * time.Second
+		pingInterval = 45 * time.Second
 	}
 	pongTimeout := s.cfg.StreamPongTimeout
 	if pongTimeout <= 0 {
 		pongTimeout = 10 * time.Second
 	}
 
-	pingTicker := time.NewTicker(pingInterval)
-	defer pingTicker.Stop()
+	// Deterministic per-session bounded jitter (±10%) prevents synchronized heartbeat bursts across devices.
+	jitterPct := float64(int64((sess.id*2654435761)%201)-100) / 1000.0
+	effectiveInterval := time.Duration(float64(pingInterval) * (1.0 + jitterPct))
+	if effectiveInterval < 100*time.Millisecond {
+		effectiveInterval = pingInterval
+	}
+
+	pingTimer := time.NewTimer(effectiveInterval)
+	defer pingTimer.Stop()
 
 	for {
 		for {
@@ -308,6 +381,7 @@ func (s *Server) runSessionWriter(sess *deliverySession, conn *websocket.Conn) {
 				if err := writeTextWithTimeout(sess.ctx, conn, item.control); err != nil {
 					return
 				}
+				sess.touchTraffic()
 			case "revoked":
 				notice, _ := json.Marshal(map[string]any{
 					"type":    "channel_closed",
@@ -317,10 +391,12 @@ func (s *Server) runSessionWriter(sess *deliverySession, conn *websocket.Conn) {
 				if err := writeTextWithTimeout(sess.ctx, conn, notice); err != nil {
 					return
 				}
+				sess.touchTraffic()
 			case "route":
 				if err := s.drainSessionRoute(sess, conn, item.routeID); err != nil {
 					return
 				}
+				sess.touchTraffic()
 			}
 		}
 
@@ -328,13 +404,24 @@ func (s *Server) runSessionWriter(sess *deliverySession, conn *websocket.Conn) {
 		case <-sess.ctx.Done():
 			return
 		case <-sess.wakeCh:
-		case <-pingTicker.C:
+		case <-pingTimer.C:
+			elapsed := time.Since(time.Unix(0, sess.lastTrafficNano.Load()))
+			if elapsed < effectiveInterval {
+				nextWait := effectiveInterval - elapsed
+				if nextWait < 50*time.Millisecond {
+					nextWait = effectiveInterval
+				}
+				pingTimer.Reset(nextWait)
+				continue
+			}
 			pctx, pcancel := context.WithTimeout(sess.ctx, pongTimeout)
 			err := conn.Ping(pctx)
 			pcancel()
 			if err != nil {
 				return
 			}
+			sess.touchTraffic()
+			pingTimer.Reset(effectiveInterval)
 		}
 	}
 }
@@ -346,9 +433,10 @@ func (s *Server) drainSessionRoute(sess *deliverySession, conn *websocket.Conn, 
 	}
 
 	for _, lm := range liveBatch {
-		if err := writeDeliveryFrame(sess.ctx, conn, chanHandle, lm.Seq, lm.DeliveryID, lm.PayloadCiphertext, lm.CreatedAtUTC, lm.ExpiresAtUTC, true); err != nil {
+		if err := writeDeliveryFrame(sess.ctx, conn, chanHandle, lm.Seq, lm.DeliveryID, lm.PayloadCiphertext, lm.CreatedAtUTC, lm.ExpiresAtUTC, lm.LiveOnly, lm.LiveRelay); err != nil {
 			return err
 		}
+		sess.touchTraffic()
 		s.metrics.EnvelopesDelivered.Add(1)
 	}
 
@@ -370,9 +458,10 @@ func (s *Server) drainSessionRoute(sess *deliverySession, conn *websocket.Conn, 
 	}
 	curSeq := afterSeq
 	for _, env := range pending {
-		if err := writeDeliveryFrame(sess.ctx, conn, chanHandle, env.Seq, env.DeliveryID, env.PayloadCiphertext, env.CreatedAtUTC, env.ExpiresAtUTC, false); err != nil {
+		if err := writeDeliveryFrame(sess.ctx, conn, chanHandle, env.Seq, env.DeliveryID, env.PayloadCiphertext, env.CreatedAtUTC, env.ExpiresAtUTC, false, false); err != nil {
 			return err
 		}
+		sess.touchTraffic()
 		curSeq = env.Seq
 		s.metrics.EnvelopesDelivered.Add(1)
 	}
@@ -390,6 +479,7 @@ func writeDeliveryFrame(
 	createdAtUTC string,
 	expiresAtUTC string,
 	liveOnly bool,
+	liveRelay bool,
 ) error {
 	m := map[string]any{
 		"type":          "envelope",
@@ -404,6 +494,9 @@ func writeDeliveryFrame(
 		m["liveOnly"] = liveOnly
 	} else if liveOnly {
 		m["liveOnly"] = true
+	}
+	if liveRelay {
+		m["liveRelay"] = true
 	}
 	frame, err := json.Marshal(m)
 	if err != nil {

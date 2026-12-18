@@ -155,11 +155,12 @@ export class SeyruSyncCoordinator {
         gen,
       );
 
-      // Update durable cursor & acknowledge server AFTER durable native encrypted storage succeeds
-      if (!env.liveOnly) {
+      // Update durable cursor ONLY for SQLite-persisted envelopes; acknowledge server over /v1/mux
+      // (zero extra HTTP / zero SQL writes for online live-relay messages!) after native decrypt succeeds.
+      if (!env.liveOnly && !env.liveRelay) {
         await this.bridge.updateRouteCursor(env.routeId, env.seq, gen);
-        this.queueAck(env.routeId, env.deliveryId);
       }
+      this.queueAck(env.routeId, env.deliveryId);
 
       if (res.handled && res.message) {
         this.callbacks.onMessageUpdated?.(env.routeId, res.message);
@@ -217,6 +218,9 @@ export class SeyruSyncCoordinator {
       grouped.set(it.routeId, arr);
     }
     for (const [routeId, ids] of grouped.entries()) {
+      if (this.mux.sendAck(routeId, ids)) {
+        continue;
+      }
       const readCap = this.routeReadCaps.get(routeId);
       if (!readCap) {
         continue;

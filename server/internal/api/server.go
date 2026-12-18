@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -27,14 +29,15 @@ import (
 )
 
 type Server struct {
-	cfg      config.Config
-	store    *store.SQLiteStore
-	blobs    *blob.LocalBlobStore
-	push     push.Dispatcher
-	metrics  *metrics.AggregateMetrics
-	logger   *slog.Logger
-	verifier *attestation.Verifier
-	hub      *deliveryHub
+	cfg       config.Config
+	store     *store.SQLiteStore
+	blobs     *blob.LocalBlobStore
+	push      push.Dispatcher
+	metrics   *metrics.AggregateMetrics
+	logger    *slog.Logger
+	verifier  *attestation.Verifier
+	hub       *deliveryHub
+	liveRelay *liveRelayLedger
 }
 
 func NewServer(
@@ -48,7 +51,10 @@ func NewServer(
 	if err != nil && logger != nil {
 		logger.Warn("attestation_verifier_init_warning", "err", err.Error())
 	}
-	return &Server{
+	if st != nil {
+		st.SetRouteCacheConfig(cfg.RouteCacheMaxEntries, cfg.RouteCacheTTL)
+	}
+	srv := &Server{
 		cfg:      cfg,
 		store:    st,
 		blobs:    blobs,
@@ -57,6 +63,15 @@ func NewServer(
 		logger:   logger,
 		verifier: verifier,
 		hub:      newDeliveryHub(cfg.MaxActiveStreams),
+	}
+	srv.liveRelay = newLiveRelayLedger(srv, cfg.LiveAckTimeout, cfg.MaxPendingLiveCount, cfg.MaxPendingLiveBytes)
+	return srv
+}
+
+// Close stops background relay sweepers and flushes permitted Standard/High pending messages cleanly.
+func (s *Server) Close(ctx context.Context) {
+	if s.liveRelay != nil {
+		s.liveRelay.Close(ctx)
 	}
 }
 
@@ -339,6 +354,7 @@ func (s *Server) handleDeleteRoute(w http.ResponseWriter, r *http.Request) {
 	for _, p := range blobPaths {
 		_ = s.blobs.RemoveBlob(p)
 	}
+	s.liveRelay.DropRoute(routeID)
 	s.hub.revokeRoute(routeID)
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true})
 }
@@ -517,48 +533,101 @@ func (s *Server) handlePostEnvelope(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Strict Maximum / liveOnly split BEFORE any durable SQLite, WAL, dedup, blob, or wake write.
-	isLiveOnly := route.Mode == "maximum" || req.LiveOnly
-	if isLiveOnly {
-		if req.MediaType != "" && req.MediaType != "text" {
-			writeErr(w, http.StatusUnprocessableEntity, "unsupported_live_media")
-			return
-		}
-		if !s.hub.hasActiveSubscriber(req.RouteID) {
-			writeErr(w, http.StatusConflict, "peer_offline_live_only")
-			return
-		}
-		expAt := now.Add(30 * time.Second).Format(time.RFC3339Nano)
-		delivered, overflowed := s.hub.deliverLiveOnly(req.RouteID, liveMessage{
-			RouteID:           req.RouteID,
-			DeliveryID:        req.DeliveryID,
-			PayloadCiphertext: rawPayload,
-			CreatedAtUTC:      now.Format(time.RFC3339Nano),
-			ExpiresAtUTC:      expAt,
-		})
-		if delivered == 0 {
-			if overflowed {
-				writeErr(w, http.StatusServiceUnavailable, "live_backpressure_full")
-				return
-			}
-			writeErr(w, http.StatusConflict, "peer_offline_live_only")
-			return
-		}
-		s.metrics.EnvelopesAccepted.Add(1)
-		writeJSON(w, http.StatusAccepted, map[string]any{
-			"routeId":      req.RouteID,
-			"deliveryId":   req.DeliveryID,
-			"seq":          0,
-			"deduped":      false,
-			"liveOnly":     true,
-			"expiresAtUtc": expAt,
-		})
-		return
-	}
-
 	ttl := s.cfg.UnreadTTL
 	if req.TTLSeconds > 0 && time.Duration(req.TTLSeconds)*time.Second < ttl {
 		ttl = time.Duration(req.TTLSeconds) * time.Second
+	}
+
+	isLiveOnly := route.Mode == "maximum" || req.LiveOnly
+	if isLiveOnly && req.MediaType != "" && req.MediaType != "text" {
+		writeErr(w, http.StatusUnprocessableEntity, "unsupported_live_media")
+		return
+	}
+
+	payloadSHA := sha256.Sum256(rawPayload)
+	expLiveAt := now.Add(ttl)
+	if isLiveOnly {
+		expLiveAt = now.Add(30 * time.Second)
+	}
+	expLiveStr := expLiveAt.Format(time.RFC3339Nano)
+
+	// Online-first memory relay across ALL privacy modes:
+	// Zero SQLite INSERT/UPDATE/DELETE and zero push notifications when peer is active on /v1/mux or /v1/stream.
+	if s.hub.hasActiveSubscriber(req.RouteID) {
+		staged, deduped, full, stErr := s.liveRelay.TryStage(
+			req.RouteID,
+			req.DeliveryID,
+			rawPayload,
+			payloadSHA,
+			now,
+			ttl,
+			req.WakeKind,
+			!isLiveOnly,
+		)
+		if stErr != nil {
+			writeErr(w, http.StatusConflict, "delivery_id_conflict")
+			return
+		}
+		if deduped {
+			s.metrics.EnvelopesDeduped.Add(1)
+			writeJSON(w, http.StatusAccepted, map[string]any{
+				"routeId":       req.RouteID,
+				"deliveryId":    req.DeliveryID,
+				"seq":           0,
+				"deduped":       true,
+				"liveOnly":      isLiveOnly,
+				"liveRelay":     true,
+				"deliveryState": "awaiting_ack",
+				"expiresAtUtc":  expLiveStr,
+			})
+			return
+		}
+		if staged {
+			delivered, overflowed := s.hub.deliverLiveOnly(req.RouteID, liveMessage{
+				RouteID:           req.RouteID,
+				DeliveryID:        req.DeliveryID,
+				PayloadCiphertext: rawPayload,
+				CreatedAtUTC:      now.Format(time.RFC3339Nano),
+				ExpiresAtUTC:      expLiveStr,
+				LiveOnly:          isLiveOnly,
+				LiveRelay:         true,
+			})
+			if delivered > 0 {
+				s.metrics.EnvelopesAccepted.Add(1)
+				writeJSON(w, http.StatusAccepted, map[string]any{
+					"routeId":       req.RouteID,
+					"deliveryId":    req.DeliveryID,
+					"seq":           0,
+					"deduped":       false,
+					"liveOnly":      isLiveOnly,
+					"liveRelay":     true,
+					"deliveryState": "awaiting_ack",
+					"expiresAtUtc":  expLiveStr,
+				})
+				return
+			}
+			// Socket closed concurrently before enqueue; cancel live stage cleanly.
+			s.liveRelay.AbortUnsent(req.RouteID, req.DeliveryID)
+			if isLiveOnly {
+				if overflowed {
+					writeErr(w, http.StatusServiceUnavailable, "live_backpressure_full")
+					return
+				}
+				writeErr(w, http.StatusConflict, "peer_offline_live_only")
+				return
+			}
+		} else if isLiveOnly && full {
+			writeErr(w, http.StatusServiceUnavailable, "live_backpressure_full")
+			return
+		}
+	} else if isLiveOnly {
+		writeErr(w, http.StatusConflict, "peer_offline_live_only")
+		return
+	}
+
+	if isLiveOnly {
+		writeErr(w, http.StatusConflict, "peer_offline_live_only")
+		return
 	}
 
 	stored, deduped, err := s.store.EnqueueEnvelope(r.Context(), store.Envelope{
@@ -597,11 +666,12 @@ func (s *Server) handlePostEnvelope(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusAccepted, map[string]any{
-		"routeId":      stored.RouteID,
-		"deliveryId":   stored.DeliveryID,
-		"seq":          stored.Seq,
-		"deduped":      deduped,
-		"expiresAtUtc": stored.ExpiresAtUTC,
+		"routeId":       stored.RouteID,
+		"deliveryId":    stored.DeliveryID,
+		"seq":           stored.Seq,
+		"deduped":       deduped,
+		"deliveryState": "queued",
+		"expiresAtUtc":  stored.ExpiresAtUTC,
 	})
 }
 
@@ -639,8 +709,11 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	conn.SetReadLimit(maxWSReadBytes)
 	defer func() {
-		s.hub.removeSession(sess)
+		orphaned := s.hub.removeSession(sess)
 		_ = conn.Close(websocket.StatusNormalClosure, "closed")
+		for _, rid := range orphaned {
+			s.liveRelay.FallbackRoute(rid)
+		}
 	}()
 
 	s.metrics.ActiveStreams.Add(1)
@@ -652,6 +725,18 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 
 	go s.runLegacyStreamReader(sess, conn)
 	s.runSessionWriter(sess, conn)
+}
+
+func (s *Server) acknowledgeRoute(ctx context.Context, routeID string, deliveryIDs []string) (int64, error) {
+	ackedRAM, remaining := s.liveRelay.Ack(routeID, deliveryIDs, time.Now().UTC())
+	if len(remaining) == 0 {
+		return ackedRAM, nil
+	}
+	deletedDB, err := s.store.AckEnvelopes(ctx, routeID, remaining)
+	if err != nil {
+		return ackedRAM, err
+	}
+	return ackedRAM + deletedDB, nil
 }
 
 func (s *Server) handleAck(w http.ResponseWriter, r *http.Request) {
@@ -672,12 +757,12 @@ func (s *Server) handleAck(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	deleted, err := s.store.AckEnvelopes(r.Context(), req.RouteID, req.DeliveryIDs)
+	acked, err := s.acknowledgeRoute(r.Context(), req.RouteID, req.DeliveryIDs)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "ack_failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"acknowledged": deleted})
+	writeJSON(w, http.StatusOK, map[string]any{"acknowledged": acked})
 }
 
 func (s *Server) handleCreateBlob(w http.ResponseWriter, r *http.Request) {
@@ -1165,10 +1250,25 @@ func (s *Server) handleGetReportStatus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAdminMetrics(w http.ResponseWriter, r *http.Request) {
-	stats, _ := s.store.AggregateStats(r.Context(), time.Now().UTC())
+	sqlSnap := s.store.SQLStats()
+	var stats store.AggregateStats
+	if r.URL.Query().Get("fast") != "1" {
+		stats, _ = s.store.AggregateStats(r.Context(), time.Now().UTC())
+	}
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"counters": s.metrics.Snapshot(),
-		"store":    stats,
+		"counters":   s.metrics.Snapshot(),
+		"store":      stats,
+		"sql":        sqlSnap,
+		"routeCache": s.store.RouteCacheMetrics(),
+		"liveRelay":  s.liveRelay.stats(),
+		"runtime": map[string]any{
+			"goroutines":     runtime.NumGoroutine(),
+			"heapAllocBytes": mem.HeapAlloc,
+			"heapInuseBytes": mem.HeapInuse,
+			"sysBytes":       mem.Sys,
+		},
 	})
 }
 
@@ -1217,6 +1317,7 @@ func (s *Server) handleAdminReportDecision(w http.ResponseWriter, r *http.Reques
 			for _, p := range paths {
 				_ = s.blobs.RemoveBlob(p)
 			}
+			s.liveRelay.DropRoute(rc.RouteID)
 			s.hub.revokeRoute(rc.RouteID)
 		}
 	}

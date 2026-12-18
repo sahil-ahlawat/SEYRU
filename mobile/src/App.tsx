@@ -309,6 +309,7 @@ export function App(): React.JSX.Element {
           mode={state.guard.mode}
           capabilities={state.capabilities}
           relayCallsDefault={state.relayCallsDefault}
+          directConnectionEnabled={state.directConnectionEnabled}
           pushEnabled={state.pushEnabled}
           reducedMotion={state.reducedMotion}
           hapticsEnabled={state.hapticsEnabled}
@@ -340,26 +341,7 @@ export function App(): React.JSX.Element {
       );
     }
 
-    if (state.guard.state !== 'VISIBLE' || r.name === 'lock') {
-      return (
-        <LockScreen
-          guard={state.guard}
-          error={state.errorBanner}
-          onUnlock={() => {
-            void handleUnlock();
-          }}
-          onOpenSettingsWithBiometric={() => {
-            void handleOpenSettingsFromLock();
-          }}
-          onEraseIdentity={() => {
-            void handleEraseIdentity();
-          }}
-          onDismissError={() => dispatch({ type: 'SET_ERROR', error: null })}
-        />
-      );
-    }
-
-    if (r.name === 'call' && state.activeCall) {
+    if (r.name === 'call' && state.activeCall && state.activeCall.state !== 'ended') {
       const contact = findContact(r.routeId);
       const activeCall = state.activeCall;
       return (
@@ -378,7 +360,10 @@ export function App(): React.JSX.Element {
               .declineCall(activeCall.callHandle)
               .then(() => {
                 dispatch({ type: 'CALL_UPDATED', call: null });
-                dispatch({ type: 'NAVIGATE', route: { name: 'chat', routeId: r.routeId } });
+                dispatch({
+                  type: 'NAVIGATE',
+                  route: state.guard.state === 'VISIBLE' ? { name: 'chat', routeId: r.routeId } : { name: 'lock' },
+                });
               })
               .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
           }}
@@ -424,9 +409,31 @@ export function App(): React.JSX.Element {
               .catch(() => undefined)
               .finally(() => {
                 dispatch({ type: 'CALL_UPDATED', call: null });
-                dispatch({ type: 'NAVIGATE', route: { name: 'chat', routeId: r.routeId } });
+                dispatch({
+                  type: 'NAVIGATE',
+                  route: state.guard.state === 'VISIBLE' ? { name: 'chat', routeId: r.routeId } : { name: 'lock' },
+                });
               });
           }}
+        />
+      );
+    }
+
+    if (state.guard.state !== 'VISIBLE' || r.name === 'lock') {
+      return (
+        <LockScreen
+          guard={state.guard}
+          error={state.errorBanner}
+          onUnlock={() => {
+            void handleUnlock();
+          }}
+          onOpenSettingsWithBiometric={() => {
+            void handleOpenSettingsFromLock();
+          }}
+          onEraseIdentity={() => {
+            void handleEraseIdentity();
+          }}
+          onDismissError={() => dispatch({ type: 'SET_ERROR', error: null })}
         />
       );
     }
@@ -588,7 +595,7 @@ export function App(): React.JSX.Element {
               .startCall(
                 r.routeId,
                 false,
-                state.guard.mode === 'maximum' ? true : state.relayCallsDefault,
+                state.guard.mode !== 'standard' ? true : !state.directConnectionEnabled && state.relayCallsDefault,
                 state.guard.sessionGeneration,
               )
               .then((call) => {
@@ -605,7 +612,7 @@ export function App(): React.JSX.Element {
               .startCall(
                 r.routeId,
                 true,
-                state.guard.mode === 'maximum' ? true : state.relayCallsDefault,
+                state.guard.mode !== 'standard' ? true : !state.directConnectionEnabled && state.relayCallsDefault,
                 state.guard.sessionGeneration,
               )
               .then((call) => {

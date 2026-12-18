@@ -42,6 +42,7 @@ export interface AppState {
   reducedMotion: boolean;
   hapticsEnabled: boolean;
   relayCallsDefault: boolean;
+  directConnectionEnabled: boolean;
   pushEnabled: boolean;
   settingsUnlocked: boolean;
 }
@@ -61,7 +62,11 @@ export type AppAction =
   | { type: 'CALL_UPDATED'; call: OpaqueCallState | null }
   | { type: 'SET_ERROR'; error: NativeErrorPayload | null }
   | { type: 'SETTINGS_UNLOCKED'; unlocked: boolean }
-  | { type: 'SET_PREFERENCE'; key: 'reducedMotion' | 'hapticsEnabled' | 'relayCallsDefault' | 'pushEnabled'; value: boolean }
+  | {
+      type: 'SET_PREFERENCE';
+      key: 'reducedMotion' | 'hapticsEnabled' | 'relayCallsDefault' | 'directConnectionEnabled' | 'pushEnabled';
+      value: boolean;
+    }
   | { type: 'IDENTITY_ERASED' };
 
 export const initialAppState: AppState = {
@@ -99,6 +104,7 @@ export const initialAppState: AppState = {
   reducedMotion: false,
   hapticsEnabled: true,
   relayCallsDefault: true,
+  directConnectionEnabled: false,
   pushEnabled: true,
   settingsUnlocked: false,
 };
@@ -230,9 +236,15 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       };
 
     case 'SET_PREFERENCE':
-      if (action.key === 'relayCallsDefault' && state.guard.mode === 'maximum') {
-        // Maximum mode enforces relay-only calls (S04)
-        return { ...state, relayCallsDefault: true };
+      if (state.guard.mode === 'high' || state.guard.mode === 'maximum') {
+        if (action.key === 'relayCallsDefault') {
+          // High & Maximum modes enforce TURN relay-only calls (S04 / Section 10-11)
+          return { ...state, relayCallsDefault: true, directConnectionEnabled: false };
+        }
+        if (action.key === 'directConnectionEnabled') {
+          // Direct P2P is strictly restricted to Standard mode
+          return { ...state, directConnectionEnabled: false };
+        }
       }
       return { ...state, [action.key]: action.value };
 

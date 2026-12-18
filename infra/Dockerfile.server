@@ -6,7 +6,7 @@ RUN go mod download
 COPY server/ ./
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/seyru-server ./cmd/seyru-server
 
-FROM alpine:3.21.3
+FROM alpine:3.25.0
 RUN addgroup -S seyru && adduser -S -G seyru -u 10001 seyru \
     && apk add --no-cache ca-certificates wget
 COPY --from=builder /out/seyru-server /usr/local/bin/seyru-server

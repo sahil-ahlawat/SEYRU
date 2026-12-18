@@ -29,7 +29,11 @@ func main() {
 	defer func() { _ = st.Close() }()
 
 	if err := st.ApplyMigrationSQL(context.Background(), 1, migrations.InitialUpSQL); err != nil {
-		logger.Error("failed_apply_migration", "err", err.Error())
+		logger.Error("failed_apply_migration_1", "err", err.Error())
+		os.Exit(1)
+	}
+	if err := st.ApplyMigrationSQL(context.Background(), 2, migrations.CallsAndAttestationUpSQL); err != nil {
+		logger.Error("failed_apply_migration_2", "err", err.Error())
 		os.Exit(1)
 	}
 

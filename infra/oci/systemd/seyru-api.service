@@ -1,0 +1,31 @@
+[Unit]
+Description=Seyru API Relay Monolith
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=seyru
+Group=seyru
+EnvironmentFile=/etc/seyru/api.env
+ExecStart=/opt/seyru/current/seyru-server
+WorkingDirectory=/var/lib/seyru
+Restart=on-failure
+RestartSec=3s
+
+# Hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/seyru
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=512M
+LimitNOFILE=16384
+
+[Install]
+WantedBy=multi-user.target

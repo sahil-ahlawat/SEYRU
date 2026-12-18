@@ -70,7 +70,7 @@ States: `not_started` → `implemented` → `tested_locally` → `verified_two_d
 |---|---|---|---|---|---|---|---|
 | B01 | Backend | `tested_locally` | `GOTOOLCHAIN=local /usr/local/go/bin/go -C server test ./...` | `server/openapi.yaml` | HEAD | Linux Go 1.24 | Production TLS domain & live VM provisioning |
 | B02 | Backend/Mobile | `tested_locally` | `node --test e2e/two_client_e2e_test.mjs` | `server/internal/store/sqlite.go` | HEAD | Linux Go 1.24 | Live VM backup & soak validation |
-| B03 | Backend/Infra | `tested_locally` | `GOTOOLCHAIN=local /usr/local/go/bin/go -C server test ./...` | `infra/docker-compose.yml` | HEAD | Linux Go 1.24 | APNs/FCM credentials & live coturn VM verification |
+| B03 | Backend/Infra | `tested_locally` | `node --test e2e/deploy_gate_test.mjs` | `infra/oci/`, `docs/oci-quickstart.md` | HEAD | Linux + OCI specs | Owner bootstrap (`bootstrap.sh`), verified `infra/known_hosts`, and APNs/FCM credentials |
 
 ---
 

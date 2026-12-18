@@ -58,5 +58,7 @@ bash scripts/stop.sh
 - **Backup:** `bash scripts/backup.sh` (uses SQLite online backup API + SHA-256 verification).
 - **Restore:** `bash scripts/restore.sh /path/to/backup.db` (verifies checksum, restores DB, and immediately purges expired envelopes/leases/invites).
 - **Operations & Incident Runbook:** [`docs/runbooks/operations.md`](docs/runbooks/operations.md)
+- **OCI Two-VM Quickstart (WSL/Linux):** [`docs/oci-quickstart.md`](docs/oci-quickstart.md)
+- **Dependency & Version Matrix:** [`docs/dependency-matrix.md`](docs/dependency-matrix.md)
 - **Child Safety & Moderation Runbook:** [`docs/runbooks/child-safety-and-moderation.md`](docs/runbooks/child-safety-and-moderation.md)
 - **Signing & Release Runbook:** [`docs/runbooks/signing-and-release.md`](docs/runbooks/signing-and-release.md)

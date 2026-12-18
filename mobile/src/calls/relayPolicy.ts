@@ -1,7 +1,8 @@
-import type { ProtectionMode } from '../native/types';
+import { validateTurnUri } from '../api/endpointPolicy';
 
 /**
  * WebRTC relay-only enforcement & SDP/ICE candidate filtering (S04 / P07 / T06).
+ * Relay-only ICE is enforced unconditionally for all calls on the OCI deployment.
  */
 export interface IceServerConfig {
   urls: string[];
@@ -10,21 +11,21 @@ export interface IceServerConfig {
 }
 
 export interface WebRTCConfiguration {
-  iceTransportPolicy: 'relay' | 'all';
+  iceTransportPolicy: 'relay';
   iceServers: IceServerConfig[];
 }
 
-export function buildWebRTCConfig(
-  mode: ProtectionMode,
-  userRelayDefault: boolean,
-  mutualDirectConsent: boolean,
-  turnServers: IceServerConfig[],
-): WebRTCConfiguration {
-  // Maximum mode ALWAYS enforces relay-only with zero direct fallback (S04)
-  const enforceRelay = mode === 'maximum' || userRelayDefault || !mutualDirectConsent;
+export function buildWebRTCConfig(turnServers: IceServerConfig[]): WebRTCConfiguration {
+  const sanitized = turnServers
+    .map((srv) => ({
+      ...srv,
+      urls: srv.urls.filter((u) => validateTurnUri(u)),
+    }))
+    .filter((srv) => srv.urls.length > 0);
+
   return {
-    iceTransportPolicy: enforceRelay ? 'relay' : 'all',
-    iceServers: turnServers,
+    iceTransportPolicy: 'relay',
+    iceServers: sanitized,
   };
 }
 
@@ -32,7 +33,7 @@ export function buildWebRTCConfig(
  * Filters outgoing/incoming ICE candidate strings when relay-only mode is active
  * to guarantee host and server-reflexive IP addresses never leak in signaling.
  */
-export function filterIceCandidateForRelay(candidateLine: string, relayOnly: boolean): string | null {
+export function filterIceCandidateForRelay(candidateLine: string, relayOnly = true): string | null {
   if (!relayOnly) {
     return candidateLine;
   }
@@ -40,7 +41,6 @@ export function filterIceCandidateForRelay(candidateLine: string, relayOnly: boo
   if (lower.includes(' typ relay')) {
     return candidateLine;
   }
-  // Suppress typ host, typ srflx, typ prflx
   return null;
 }
 

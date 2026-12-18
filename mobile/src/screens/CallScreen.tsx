@@ -69,7 +69,7 @@ export function CallScreen({
   onEndCall,
 }: CallScreenProps): React.JSX.Element {
   const title = call.isVideo ? en.calls.videoTitle : en.calls.voiceTitle;
-  const relayLabel = call.relayOnly ? en.calls.relayOn : en.calls.directMode;
+  const relayLabel = en.calls.relayOn;
 
   return (
     <ScreenShell

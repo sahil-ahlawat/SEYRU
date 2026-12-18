@@ -20,6 +20,7 @@
 		A10000010000000000000008 /* SeyruSecurityModuleBridge.m in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000008 /* SeyruSecurityModuleBridge.m */; };
 		A10000010000000000000009 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000009 /* PrivacyInfo.xcprivacy */; };
 		A10000010000000000000010 /* SeyruViewerGuardFSMTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000010 /* SeyruViewerGuardFSMTests.swift */; };
+		A10000010000000000000011 /* SeyruEndpointPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000013 /* SeyruEndpointPolicy.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -51,6 +52,7 @@
 		B10000010000000000000010 /* SeyruViewerGuardFSMTests.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = SeyruViewerGuardFSMTests.swift; sourceTree = "<group>"; };
 		B10000010000000000000011 /* Seyru-Bridging-Header.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = "Seyru-Bridging-Header.h"; path = "Seyru/Seyru-Bridging-Header.h"; sourceTree = "<group>"; };
 		B10000010000000000000012 /* Seyru.entitlements */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = text.plist.entitlements; name = Seyru.entitlements; path = Seyru/Seyru.entitlements; sourceTree = "<group>"; };
+		B10000010000000000000013 /* SeyruEndpointPolicy.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = SeyruEndpointPolicy.swift; path = Seyru/SeyruEndpointPolicy.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -91,6 +93,7 @@
 				B10000010000000000000006 /* SeyruDatabase.swift */,
 				B10000010000000000000007 /* SeyruSecurityModule.swift */,
 				B10000010000000000000008 /* SeyruSecurityModuleBridge.m */,
+				B10000010000000000000013 /* SeyruEndpointPolicy.swift */,
 				B10000010000000000000011 /* Seyru-Bridging-Header.h */,
 				B10000010000000000000012 /* Seyru.entitlements */,
 				13B07FB51A68108700A75B9A /* Images.xcassets */,
@@ -261,6 +264,7 @@
 				A10000010000000000000006 /* SeyruDatabase.swift in Sources */,
 				A10000010000000000000007 /* SeyruSecurityModule.swift in Sources */,
 				A10000010000000000000008 /* SeyruSecurityModuleBridge.m in Sources */,
+				A10000010000000000000011 /* SeyruEndpointPolicy.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

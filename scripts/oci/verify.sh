@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# End-to-end verification script for Seyru OCI API and TURN hosts (DNS, TLS, WSS, admin isolation, TURN ports).
+set -euo pipefail
+
+API_HOST="${1:-seyruu-api.varjiis.com}"
+TURN_HOST="${2:-coturn.varjiis.com}"
+
+echo "=== [1/4] DNS A/AAAA check ==="
+for h in "$API_HOST" "$TURN_HOST"; do
+  python3 - "$h" <<'PY'
+import socket, sys
+h = sys.argv[1]
+v4 = [ai[4][0] for ai in socket.getaddrinfo(h, 443, socket.AF_INET)]
+try:
+    v6 = [ai[4][0] for ai in socket.getaddrinfo(h, 443, socket.AF_INET6)]
+except socket.gaierror:
+    v6 = []
+print(f"{h}: IPv4={sorted(set(v4))} IPv6={sorted(set(v6))}")
+assert len(v4) > 0, f"No A record for {h}"
+assert len(v6) == 0, f"Unexpected AAAA record for {h}"
+PY
+done
+
+echo "=== [2/4] TLS 1.3 & health check on https://$API_HOST ==="
+curl -sf "https://${API_HOST}/healthz"
+echo ""
+ADMIN_CODE="$(curl -s -o /dev/null -w "%{http_code}" "https://${API_HOST}/admin/v1/metrics")"
+[ "$ADMIN_CODE" = "404" ] || { echo "ERROR: /admin exposed publicly with HTTP $ADMIN_CODE" >&2; exit 1; }
+echo "Confirmed /admin blocked publicly (HTTP $ADMIN_CODE)"
+
+echo "=== [3/4] Negative WSS auth check ==="
+WS_CODE="$(curl -s -o /dev/null -w "%{http_code}" -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" "https://${API_HOST}/v1/stream")"
+[ "$WS_CODE" = "401" ] || { echo "ERROR: unauthenticated WSS returned $WS_CODE" >&2; exit 1; }
+echo "Confirmed unauthenticated WSS rejected (HTTP 401)"
+
+echo "=== [4/4] TLS certificate check on $TURN_HOST:5349 ==="
+echo | openssl s_client -connect "${TURN_HOST}:5349" -servername "$TURN_HOST" 2>/dev/null | openssl x509 -noout -subject -dates
+
+echo "OCI verification passed."

@@ -17,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/go-chi/chi/v5"
+	"github.com/sahil-ahlawat/SEYRU/server/internal/attestation"
 	"github.com/sahil-ahlawat/SEYRU/server/internal/auth"
 	"github.com/sahil-ahlawat/SEYRU/server/internal/blob"
 	"github.com/sahil-ahlawat/SEYRU/server/internal/config"
@@ -64,6 +65,7 @@ func (s *Server) PublicRouter() http.Handler {
 	r.Get("/readyz", s.handleReady)
 
 	r.Route("/v1", func(r chi.Router) {
+		r.Post("/attestation/challenge", s.handleAttestationChallenge)
 		r.Post("/routes", s.handleCreateRoute)
 		r.Delete("/routes/{routeId}", s.handleDeleteRoute)
 		r.Post("/challenges", s.handleCreateChallenge)
@@ -85,6 +87,9 @@ func (s *Server) PublicRouter() http.Handler {
 		r.Put("/push", s.handleUpsertPush)
 		r.Delete("/push", s.handleDeletePush)
 
+		r.Post("/calls", s.handleCreateCall)
+		r.Post("/calls/{callId}/accept", s.handleAcceptCall)
+		r.Post("/calls/{callId}/end", s.handleEndCall)
 		r.Post("/turn", s.handleIssueTurn)
 
 		r.Post("/reports", s.handleCreateReport)
@@ -124,6 +129,35 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
+func (s *Server) handleAttestationChallenge(w http.ResponseWriter, r *http.Request) {
+	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	if ip == "" {
+		ip = "unknown"
+	}
+	now := time.Now().UTC()
+	allowed, err := s.store.CheckRateLimit(r.Context(), "attest:"+ip, 15, 0.25, now)
+	if err != nil || !allowed {
+		w.Header().Set("Retry-After", "10")
+		writeErr(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	nonce, err := auth.NewOpaqueID()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	nowStr := now.Format(time.RFC3339Nano)
+	expStr := now.Add(60 * time.Second).Format(time.RFC3339Nano)
+	if err := s.store.SaveAttestationChallenge(r.Context(), nonce, nowStr, expStr); err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{
+		"nonce":        nonce,
+		"expiresAtUtc": expStr,
+	})
+}
+
 func (s *Server) handleCreateRoute(w http.ResponseWriter, r *http.Request) {
 	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
 	if ip == "" {
@@ -138,15 +172,30 @@ func (s *Server) handleCreateRoute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		OwnerPubKey string `json:"ownerPubKey"`
-		Mode        string `json:"mode"`
+		OwnerPubKey string             `json:"ownerPubKey"`
+		Mode        string             `json:"mode"`
+		Attestation *attestation.Proof `json:"attestation"`
 	}
-	if !readBoundedJSON(w, r, 4096, &req) {
+	if !readBoundedJSON(w, r, 8192, &req) {
 		return
 	}
 	if req.OwnerPubKey == "" {
 		writeErr(w, http.StatusBadRequest, "missing_owner_pubkey")
 		return
+	}
+	if err := attestation.VerifyProof(s.cfg.AttestationMode, s.cfg.AttestationProviderKey, req.OwnerPubKey, req.Attestation); err != nil {
+		if errors.Is(err, attestation.ErrAttestationUnconfigured) {
+			writeErr(w, http.StatusServiceUnavailable, "attestation_unconfigured")
+			return
+		}
+		writeErr(w, http.StatusUnauthorized, "attestation_failed")
+		return
+	}
+	if s.cfg.AttestationMode == attestation.ModeEnforced && req.Attestation != nil {
+		if err := s.store.ConsumeAttestationChallenge(r.Context(), req.Attestation.Nonce, now); err != nil {
+			writeErr(w, http.StatusUnauthorized, "attestation_challenge_invalid")
+			return
+		}
 	}
 	if req.Mode == "" {
 		req.Mode = "high"
@@ -823,12 +872,97 @@ func (s *Server) handleDeletePush(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
 
-func (s *Server) handleIssueTurn(w http.ResponseWriter, r *http.Request) {
+func (s *Server) handleCreateCall(w http.ResponseWriter, r *http.Request) {
 	tok, ok := auth.ParseBearer(r.Header.Get("Authorization"))
 	if !ok {
 		writeErr(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
+	var req struct {
+		CallerRouteID string `json:"callerRouteId"`
+		CalleeRouteID string `json:"calleeRouteId"`
+	}
+	if !readBoundedJSON(w, r, 4096, &req) {
+		return
+	}
+	if req.CallerRouteID == "" || req.CalleeRouteID == "" || req.CallerRouteID == req.CalleeRouteID {
+		writeErr(w, http.StatusBadRequest, "invalid_call_routes")
+		return
+	}
+	now := time.Now().UTC()
+	caller, err := s.store.GetRoute(r.Context(), req.CallerRouteID, now)
+	if err != nil || (!auth.VerifyTokenDigest(s.cfg.CapabilityHMAC, tok, caller.ReadDigest) &&
+		!auth.VerifyTokenDigest(s.cfg.CapabilityHMAC, tok, caller.WriteDigest)) {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if _, err := s.store.GetRoute(r.Context(), req.CalleeRouteID, now); err != nil {
+		writeErr(w, http.StatusNotFound, "callee_unavailable")
+		return
+	}
+	callID, err := auth.NewOpaqueID()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	expStr := now.Add(30 * time.Second).Format(time.RFC3339Nano)
+	if err := s.store.CreateCall(r.Context(), store.CallSession{
+		CallID:        callID,
+		CallerRouteID: req.CallerRouteID,
+		CalleeRouteID: req.CalleeRouteID,
+		Status:        "ringing",
+		CreatedAtUTC:  now.Format(time.RFC3339Nano),
+		ExpiresAtUTC:  expStr,
+	}); err != nil {
+		writeErr(w, http.StatusInternalServerError, "create_call_failed")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]string{
+		"callId":       callID,
+		"status":       "ringing",
+		"expiresAtUtc": expStr,
+	})
+}
+
+func (s *Server) handleAcceptCall(w http.ResponseWriter, r *http.Request) {
+	tok, ok := auth.ParseBearer(r.Header.Get("Authorization"))
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	callID := chi.URLParam(r, "callId")
+	var req struct {
+		RouteID string `json:"routeId"`
+	}
+	if !readBoundedJSON(w, r, 2048, &req) {
+		return
+	}
+	now := time.Now().UTC()
+	route, err := s.store.GetRoute(r.Context(), req.RouteID, now)
+	if err != nil || !auth.VerifyTokenDigest(s.cfg.CapabilityHMAC, tok, route.ReadDigest) {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	expStr := now.Add(5 * time.Minute).Format(time.RFC3339Nano)
+	cs, err := s.store.AcceptCall(r.Context(), callID, req.RouteID, now, expStr)
+	if err != nil {
+		writeErr(w, http.StatusConflict, "call_accept_failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"callId":       cs.CallID,
+		"status":       cs.Status,
+		"expiresAtUtc": cs.ExpiresAtUTC,
+	})
+}
+
+func (s *Server) handleEndCall(w http.ResponseWriter, r *http.Request) {
+	tok, ok := auth.ParseBearer(r.Header.Get("Authorization"))
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	callID := chi.URLParam(r, "callId")
 	var req struct {
 		RouteID string `json:"routeId"`
 	}
@@ -840,6 +974,41 @@ func (s *Server) handleIssueTurn(w http.ResponseWriter, r *http.Request) {
 	if err != nil || (!auth.VerifyTokenDigest(s.cfg.CapabilityHMAC, tok, route.ReadDigest) &&
 		!auth.VerifyTokenDigest(s.cfg.CapabilityHMAC, tok, route.WriteDigest)) {
 		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if err := s.store.EndCall(r.Context(), callID, req.RouteID); err != nil {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ended"})
+}
+
+func (s *Server) handleIssueTurn(w http.ResponseWriter, r *http.Request) {
+	tok, ok := auth.ParseBearer(r.Header.Get("Authorization"))
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var req struct {
+		RouteID string `json:"routeId"`
+		CallID  string `json:"callId"`
+	}
+	if !readBoundedJSON(w, r, 2048, &req) {
+		return
+	}
+	if req.RouteID == "" || req.CallID == "" {
+		writeErr(w, http.StatusBadRequest, "missing_route_or_call")
+		return
+	}
+	now := time.Now().UTC()
+	route, err := s.store.GetRoute(r.Context(), req.RouteID, now)
+	if err != nil || (!auth.VerifyTokenDigest(s.cfg.CapabilityHMAC, tok, route.ReadDigest) &&
+		!auth.VerifyTokenDigest(s.cfg.CapabilityHMAC, tok, route.WriteDigest)) {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if _, err := s.store.VerifyAcceptedCallParticipant(r.Context(), req.CallID, req.RouteID, now); err != nil {
+		writeErr(w, http.StatusForbidden, "call_not_accepted_or_expired")
 		return
 	}
 	allowed, err := s.store.CheckRateLimit(r.Context(), "turn:"+req.RouteID, 6, 0.1, now)

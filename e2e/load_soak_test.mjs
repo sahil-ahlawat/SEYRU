@@ -30,6 +30,7 @@ test('Concurrent envelope burst respects rate limits & maintains <200ms P95 loca
       SEYRU_ADMIN_ADDR: `127.0.0.1:${port + 1}`,
       SEYRU_DB_PATH: path.join(tmpDir, 'load.db'),
       SEYRU_BLOB_DIR: path.join(tmpDir, 'blobs'),
+      SEYRU_ATTESTATION_MODE: 'dev_isolated',
     },
     stdio: 'ignore',
   });

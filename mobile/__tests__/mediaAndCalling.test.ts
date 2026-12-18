@@ -7,6 +7,12 @@ import {
   filterIceCandidateForRelay,
 } from '../src/calls/relayPolicy';
 import { SeyruGatewayClient } from '../src/api/gatewayClient';
+import {
+  ALLOWED_TURN_URIS,
+  validateApiBaseUrl,
+  validateApiRequestUrl,
+  validateTurnUri,
+} from '../src/api/endpointPolicy';
 
 describe('Media validation & polyglot defense (P06/S04/T05)', () => {
   test('accepts bounded valid JPEG and rejects oversized or polyglot media', () => {
@@ -21,7 +27,6 @@ describe('Media validation & polyglot defense (P06/S04/T05)', () => {
       }),
     ).toEqual({ ok: true });
 
-    // Oversized > 25 MiB rejected
     const tooBig = validateMediaDescriptor({
       kind: 'video',
       mimeType: 'video/mp4',
@@ -31,18 +36,16 @@ describe('Media validation & polyglot defense (P06/S04/T05)', () => {
     });
     expect(tooBig.ok).toBe(false);
 
-    // Polyglot / mismatched magic bytes rejected
     const polyglot = validateMediaDescriptor({
       kind: 'photo',
       mimeType: 'image/png',
       byteLength: 2048,
       width: 100,
       height: 100,
-      magicBytesHex: '3c7363726970743e', // "<script>"
+      magicBytesHex: '3c7363726970743e',
     });
     expect(polyglot.ok).toBe(false);
 
-    // >60s voice note rejected
     const tooLong = validateMediaDescriptor({
       kind: 'voice',
       mimeType: 'audio/ogg',
@@ -54,12 +57,26 @@ describe('Media validation & polyglot defense (P06/S04/T05)', () => {
   });
 });
 
-describe('WebRTC relay-only & TLS gateway checks (S04/B01/T06)', () => {
-  test('enforces relay-only ICE in maximum mode and strips host/srflx candidates', () => {
-    const maxCfg = buildWebRTCConfig('maximum', false, true, [
-      { urls: ['turns:turn.example.invalid:5349'], username: 'u', credential: 'p' },
+describe('Strict OCI endpoint allowlist & relay-only WebRTC checks (S04/T06)', () => {
+  test('enforces relay-only ICE and filters TURN URIs strictly to coturn.varjiis.com', () => {
+    const cfg = buildWebRTCConfig([
+      {
+        urls: [
+          ...ALLOWED_TURN_URIS,
+          'turn:evil.example.com:3478?transport=udp',
+          'stun:stun.l.google.com:19302',
+        ],
+        username: 'u',
+        credential: 'p',
+      },
     ]);
-    expect(maxCfg.iceTransportPolicy).toBe('relay');
+    expect(cfg.iceTransportPolicy).toBe('relay');
+    expect(cfg.iceServers[0]?.urls).toEqual([...ALLOWED_TURN_URIS]);
+
+    expect(validateTurnUri('turns:coturn.varjiis.com:5349?transport=tcp')).toBe(true);
+    expect(validateTurnUri('turn:coturn.varjiis.com:3478?transport=tcp')).toBe(true);
+    expect(validateTurnUri('stun:coturn.varjiis.com:3478')).toBe(false);
+    expect(validateTurnUri('turns:coturn.varjiis.com.attacker.test:5349?transport=tcp')).toBe(false);
 
     expect(
       filterIceCandidateForRelay(
@@ -81,8 +98,20 @@ describe('WebRTC relay-only & TLS gateway checks (S04/B01/T06)', () => {
     ).toContain('typ relay');
   });
 
-  test('rejects cleartext non-local gateway URLs', () => {
-    expect(() => new SeyruGatewayClient('http://relay.example.com')).toThrow();
-    expect(() => new SeyruGatewayClient('https://relay.example.com')).not.toThrow();
+  test('enforces exact seyruu-api.varjiis.com origin and rejects lookalikes, userinfo, ports, cleartext, and bad paths', () => {
+    expect(() => new SeyruGatewayClient('https://seyruu-api.varjiis.com')).not.toThrow();
+    expect(() => validateApiBaseUrl('https://seyruu-api.varjiis.com:443')).not.toThrow();
+    expect(() => validateApiRequestUrl('https://seyruu-api.varjiis.com', '/v1/envelopes')).not.toThrow();
+
+    // Reject single-u typo / wrong host / suffix tricks / userinfo / raw IP / non-443 / cleartext / punycode
+    expect(() => new SeyruGatewayClient('https://seyru-api.varjiis.com')).toThrow();
+    expect(() => new SeyruGatewayClient('https://seyruu-api.varjiis.com.evil.com')).toThrow();
+    expect(() => new SeyruGatewayClient('https://user:pass@seyruu-api.varjiis.com')).toThrow();
+    expect(() => new SeyruGatewayClient('https://203.0.113.10')).toThrow();
+    expect(() => new SeyruGatewayClient('https://seyruu-api.varjiis.com:8443')).toThrow();
+    expect(() => new SeyruGatewayClient('http://seyruu-api.varjiis.com')).toThrow();
+    expect(() => new SeyruGatewayClient('https://xn--seyruu-api.varjiis.com')).toThrow();
+    expect(() => validateApiRequestUrl('https://seyruu-api.varjiis.com', '/admin/v1/metrics')).toThrow();
+    expect(() => validateApiRequestUrl('https://seyruu-api.varjiis.com', '/v1/../admin')).toThrow();
   });
 });

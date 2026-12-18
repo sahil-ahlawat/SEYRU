@@ -1,0 +1,240 @@
+name: Seyru OCI Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Set to true to authorize deployment or rollback on main"
+        required: true
+        type: boolean
+        default: false
+      target:
+        description: "Deployment target"
+        required: true
+        type: choice
+        default: both
+        options:
+          - both
+          - api
+          - turn
+      rollback_digest:
+        description: "Optional approved 64-hex SHA-256 release digest for rollback"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: seyru-production-deploy
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    outputs:
+      decision: ${{ steps.eval.outputs.decision }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Decide whether deployment is enabled
+        id: eval
+        shell: bash
+        env:
+          AUTO_DEPLOY: ${{ secrets.AUTO_DEPLOY }}
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          set -eu
+          decision="$(bash scripts/oci/deploy-gate.sh)"
+          echo "decision=$decision" >> "$GITHUB_OUTPUT"
+
+  verify-and-build-artifacts:
+    needs: [gate]
+    if: needs.gate.outputs.decision == 'deploy'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Go
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
+        with:
+          go-version: "1.24.0"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Setup Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.10"
+
+      - name: Install Pillow
+        run: python3 -m pip install --no-cache-dir Pillow==10.4.0
+
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci --no-audit --no-fund
+
+      - name: Run full verification suite on exact SHA
+        run: bash scripts/ci-check.sh
+
+      - name: Build immutable API & TURN release archives
+        run: |
+          set -euo pipefail
+          mkdir -p dist-oci/api-amd64 dist-oci/api-arm64 dist-oci/turn dist-oci/out
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 /usr/local/go/bin/go -C server build -trimpath -ldflags="-s -w" -o ../dist-oci/api-amd64/seyru-server ./cmd/seyru-server || \
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go -C server build -trimpath -ldflags="-s -w" -o ../dist-oci/api-amd64/seyru-server ./cmd/seyru-server
+
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 /usr/local/go/bin/go -C server build -trimpath -ldflags="-s -w" -o ../dist-oci/api-arm64/seyru-server ./cmd/seyru-server || \
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go -C server build -trimpath -ldflags="-s -w" -o ../dist-oci/api-arm64/seyru-server ./cmd/seyru-server
+
+          cp infra/oci/coturn/turnserver.conf dist-oci/turn/turnserver.conf
+          printf 'sha=%s\n' "$GITHUB_SHA" > dist-oci/api-amd64/MANIFEST.txt
+          printf 'sha=%s\n' "$GITHUB_SHA" > dist-oci/api-arm64/MANIFEST.txt
+          printf 'sha=%s\n' "$GITHUB_SHA" > dist-oci/turn/MANIFEST.txt
+
+          tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner -czf dist-oci/out/seyru-api-amd64.tar.gz -C dist-oci/api-amd64 seyru-server MANIFEST.txt
+          tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner -czf dist-oci/out/seyru-api-arm64.tar.gz -C dist-oci/api-arm64 seyru-server MANIFEST.txt
+          tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner -czf dist-oci/out/seyru-turn.tar.gz -C dist-oci/turn turnserver.conf MANIFEST.txt
+
+          sha256sum dist-oci/out/*.tar.gz > dist-oci/out/SHA256SUMS.txt
+          cat dist-oci/out/SHA256SUMS.txt
+
+      - name: Upload immutable release archives
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: seyru-oci-releases
+          path: dist-oci/out/
+          if-no-files-found: error
+
+  deploy-api:
+    needs: [gate, verify-and-build-artifacts]
+    if: needs.gate.outputs.decision == 'deploy' && (github.event_name == 'push' || inputs.target == 'both' || inputs.target == 'api')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout known_hosts
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Download release archives
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: seyru-oci-releases
+          path: dist-oci
+
+      - name: Deploy or rollback API VM over restricted SSH
+        env:
+          API_DOMAIN: ${{ secrets.API_DOMAIN }}
+          API_SSH_KEY: ${{ secrets.API_SSH_KEY }}
+          ROLLBACK_DIGEST: ${{ inputs.rollback_digest }}
+        run: |
+          set -euo pipefail
+          [ "$API_DOMAIN" = "seyruu-api.varjiis.com" ] || { echo "API_DOMAIN mismatch" >&2; exit 1; }
+          grep -qE '^seyruu-api\.varjiis\.com ssh-ed25519 ' infra/known_hosts || { echo "infra/known_hosts missing verified API host key" >&2; exit 1; }
+
+          KEY_FILE="$(mktemp "$RUNNER_TEMP/api-key-XXXXXX")"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          chmod 0600 "$KEY_FILE"
+          printf '%s\n' "$API_SSH_KEY" > "$KEY_FILE"
+          ssh-keygen -y -f "$KEY_FILE" >/dev/null
+
+          SSH_OPTS=(
+            -i "$KEY_FILE"
+            -p 22
+            -o BatchMode=yes
+            -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes
+            -o "UserKnownHostsFile=$PWD/infra/known_hosts"
+            -o GlobalKnownHostsFile=/dev/null
+            -o ForwardAgent=no
+            -o PermitLocalCommand=no
+            -o PasswordAuthentication=no
+            -o KbdInteractiveAuthentication=no
+          )
+
+          STATUS_OUT="$(ssh "${SSH_OPTS[@]}" "seyru-deploy@${API_DOMAIN}" "status api")"
+          if [ -n "$ROLLBACK_DIGEST" ]; then
+            ssh "${SSH_OPTS[@]}" "seyru-deploy@${API_DOMAIN}" "rollback api ${ROLLBACK_DIGEST}"
+            exit 0
+          fi
+
+          ARCH="amd64"
+          if echo "$STATUS_OUT" | grep -q "arch=aarch64"; then
+            ARCH="arm64"
+          fi
+          ARCHIVE="dist-oci/seyru-api-${ARCH}.tar.gz"
+          SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          if echo "$STATUS_OUT" | grep -q "^${SHA} "; then
+            echo "API already at $SHA; skipping transfer and restart."
+            exit 0
+          fi
+          REV="${GITHUB_SHA:0:12}"
+          ssh "${SSH_OPTS[@]}" "seyru-deploy@${API_DOMAIN}" "deploy api ${SHA} ${REV}" < "$ARCHIVE"
+
+  deploy-turn:
+    needs: [gate, verify-and-build-artifacts]
+    if: needs.gate.outputs.decision == 'deploy' && (github.event_name == 'push' || inputs.target == 'both' || inputs.target == 'turn')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout known_hosts
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Download release archives
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: seyru-oci-releases
+          path: dist-oci
+
+      - name: Deploy or rollback TURN VM over restricted SSH
+        env:
+          TURN_DOMAIN: ${{ secrets.TURN_DOMAIN }}
+          TURN_SSH_KEY: ${{ secrets.TURN_SSH_KEY }}
+          ROLLBACK_DIGEST: ${{ inputs.rollback_digest }}
+        run: |
+          set -euo pipefail
+          [ "$TURN_DOMAIN" = "coturn.varjiis.com" ] || { echo "TURN_DOMAIN mismatch" >&2; exit 1; }
+          grep -qE '^coturn\.varjiis\.com ssh-ed25519 ' infra/known_hosts || { echo "infra/known_hosts missing verified TURN host key" >&2; exit 1; }
+
+          KEY_FILE="$(mktemp "$RUNNER_TEMP/turn-key-XXXXXX")"
+          trap 'rm -f "$KEY_FILE"' EXIT
+          chmod 0600 "$KEY_FILE"
+          printf '%s\n' "$TURN_SSH_KEY" > "$KEY_FILE"
+          ssh-keygen -y -f "$KEY_FILE" >/dev/null
+
+          SSH_OPTS=(
+            -i "$KEY_FILE"
+            -p 22
+            -o BatchMode=yes
+            -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes
+            -o "UserKnownHostsFile=$PWD/infra/known_hosts"
+            -o GlobalKnownHostsFile=/dev/null
+            -o ForwardAgent=no
+            -o PermitLocalCommand=no
+            -o PasswordAuthentication=no
+            -o KbdInteractiveAuthentication=no
+          )
+
+          STATUS_OUT="$(ssh "${SSH_OPTS[@]}" "seyru-deploy@${TURN_DOMAIN}" "status turn")"
+          if [ -n "$ROLLBACK_DIGEST" ]; then
+            ssh "${SSH_OPTS[@]}" "seyru-deploy@${TURN_DOMAIN}" "rollback turn ${ROLLBACK_DIGEST}"
+            exit 0
+          fi
+
+          ARCHIVE="dist-oci/seyru-turn.tar.gz"
+          SHA="$(sha256sum "$ARCHIVE" | awk '{print $1}')"
+          if echo "$STATUS_OUT" | grep -q "^${SHA} "; then
+            echo "TURN already at $SHA; skipping transfer and restart."
+            exit 0
+          fi
+          REV="${GITHUB_SHA:0:12}"
+          ssh "${SSH_OPTS[@]}" "seyru-deploy@${TURN_DOMAIN}" "deploy turn ${SHA} ${REV}" < "$ARCHIVE"

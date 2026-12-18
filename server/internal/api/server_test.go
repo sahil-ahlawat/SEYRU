@@ -50,15 +50,24 @@ func newTestEnv(t *testing.T) *testEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// T01: verify up -> down -> up migrations cleanly
+	// T01: verify up -> down -> up migrations cleanly (v1 + v2)
 	ctx := context.Background()
 	if err := st.ApplyMigrationSQL(ctx, 1, migrations.InitialUpSQL); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ApplyMigrationSQL(ctx, 2, migrations.CallsAndAttestationUpSQL); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ApplyMigrationSQL(ctx, 0, migrations.CallsAndAttestationDownSQL); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.ApplyMigrationSQL(ctx, 0, migrations.InitialDownSQL); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.ApplyMigrationSQL(ctx, 1, migrations.InitialUpSQL); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ApplyMigrationSQL(ctx, 2, migrations.CallsAndAttestationUpSQL); err != nil {
 		t.Fatal(err)
 	}
 
@@ -72,6 +81,8 @@ func newTestEnv(t *testing.T) *testEnv {
 	cfg.BlobDir = blobDir
 	cfg.CapabilityHMAC = []byte("0123456789abcdef0123456789abcdef")
 	cfg.TurnSecret = "test-turn-secret"
+	cfg.TurnHost = "coturn.varjiis.com"
+	cfg.AttestationMode = "dev_isolated"
 
 	srv := api.NewServer(cfg, st, bs, pd, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	pub := httptest.NewServer(srv.PublicRouter())
@@ -397,11 +408,62 @@ func TestBlobLifecycleTurnChallengeRevokeAndModeration(t *testing.T) {
 		t.Fatalf("downloaded chunk mismatch")
 	}
 
-	// TURN credential issuance
+	// TURN issuance MUST fail without an accepted call
+	resp, _ = doJSON(t, http.MethodPost, env.pub.URL+"/v1/turn", alice.ReadCapability, map[string]string{
+		"routeId": alice.RouteID,
+		"callId":  "nonexistent-call",
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for unaccepted/missing call TURN request, got %d", resp.StatusCode)
+	}
+
+	// Create peer route, initiate call, reject TURN while still ringing, accept call, then issue TURN
+	bob := env.createRoute(t, "high")
+	eve := env.createRoute(t, "high")
+	resp, body = doJSON(t, http.MethodPost, env.pub.URL+"/v1/calls", alice.WriteCapability, map[string]string{
+		"callerRouteId": alice.RouteID,
+		"calleeRouteId": bob.RouteID,
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create call failed: %d %s", resp.StatusCode, body)
+	}
+	var callInfo struct {
+		CallID string `json:"callId"`
+	}
+	_ = json.Unmarshal(body, &callInfo)
+
+	// Ringing call cannot issue TURN yet
+	resp, _ = doJSON(t, http.MethodPost, env.pub.URL+"/v1/turn", alice.ReadCapability, map[string]string{
+		"routeId": alice.RouteID,
+		"callId":  callInfo.CallID,
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 while call is only ringing, got %d", resp.StatusCode)
+	}
+
+	// Accept call as callee (Bob)
+	resp, _ = doJSON(t, http.MethodPost, env.pub.URL+"/v1/calls/"+callInfo.CallID+"/accept", bob.ReadCapability, map[string]string{
+		"routeId": bob.RouteID,
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("accept call failed: %d", resp.StatusCode)
+	}
+
+	// Non-participant Eve MUST be rejected
+	resp, _ = doJSON(t, http.MethodPost, env.pub.URL+"/v1/turn", eve.ReadCapability, map[string]string{
+		"routeId": eve.RouteID,
+		"callId":  callInfo.CallID,
+	})
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-participant TURN request, got %d", resp.StatusCode)
+	}
+
+	// Accepted participant Alice receives short-lived coturn.varjiis.com credentials
 	resp, body = doJSON(t, http.MethodPost, env.pub.URL+"/v1/turn", alice.ReadCapability, map[string]string{
 		"routeId": alice.RouteID,
+		"callId":  callInfo.CallID,
 	})
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "turns:") {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "turns:coturn.varjiis.com:5349?transport=tcp") {
 		t.Fatalf("turn issuance failed: %d %s", resp.StatusCode, body)
 	}
 
@@ -475,5 +537,100 @@ func TestBlobLifecycleTurnChallengeRevokeAndModeration(t *testing.T) {
 	// Cleanup expired sweep test
 	if _, err := env.store.SweepExpired(context.Background(), time.Now().UTC().Add(31*24*time.Hour)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAttestationFailClosedAndEnforcedPoP(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.OpenSQLite(filepath.Join(dir, "att.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	ctx := context.Background()
+	_ = st.ApplyMigrationSQL(ctx, 1, migrations.InitialUpSQL)
+	_ = st.ApplyMigrationSQL(ctx, 2, migrations.CallsAndAttestationUpSQL)
+	bs, _ := blob.NewLocalBlobStore(filepath.Join(dir, "blobs"))
+
+	// 1. health_only mode MUST fail closed with 503 on POST /v1/routes
+	cfgHealth := config.LoadFromEnv()
+	cfgHealth.AttestationMode = "health_only"
+	srvHealth := api.NewServer(cfgHealth, st, bs, &push.NoopRecordingDispatcher{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	tsHealth := httptest.NewServer(srvHealth.PublicRouter())
+	defer tsHealth.Close()
+
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	pubB64 := base64.RawURLEncoding.EncodeToString(pub)
+	resp, _ := doJSON(t, http.MethodPost, tsHealth.URL+"/v1/routes", "", map[string]string{"ownerPubKey": pubB64, "mode": "high"})
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 in health_only mode, got %d", resp.StatusCode)
+	}
+
+	// 2. enforced mode validates single-use challenge + appId + PoP signature
+	cfgEnf := config.LoadFromEnv()
+	cfgEnf.AttestationMode = "enforced"
+	cfgEnf.AttestationProviderKey = "test-provider-verifier-key"
+	srvEnf := api.NewServer(cfgEnf, st, bs, &push.NoopRecordingDispatcher{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	tsEnf := httptest.NewServer(srvEnf.PublicRouter())
+	defer tsEnf.Close()
+
+	resp, body := doJSON(t, http.MethodPost, tsEnf.URL+"/v1/attestation/challenge", "", nil)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("attestation challenge failed: %d", resp.StatusCode)
+	}
+	var ch struct {
+		Nonce string `json:"nonce"`
+	}
+	_ = json.Unmarshal(body, &ch)
+
+	popMsg := fmt.Sprintf("seyru-attest-v1|%s|%s|%s", ch.Nonce, "app.seyru.mobile", pubB64)
+	popSig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(popMsg)))
+
+	// Wrong appId rejected
+	resp, _ = doJSON(t, http.MethodPost, tsEnf.URL+"/v1/routes", "", map[string]any{
+		"ownerPubKey": pubB64,
+		"mode":        "high",
+		"attestation": map[string]string{
+			"platform":     "android_play_integrity",
+			"appId":        "com.evil.clone",
+			"nonce":        ch.Nonce,
+			"token":        "integrity-verdict-token",
+			"popSignature": popSig,
+		},
+	})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong appId, got %d", resp.StatusCode)
+	}
+
+	// Valid proof accepted once
+	resp, _ = doJSON(t, http.MethodPost, tsEnf.URL+"/v1/routes", "", map[string]any{
+		"ownerPubKey": pubB64,
+		"mode":        "high",
+		"attestation": map[string]string{
+			"platform":     "android_play_integrity",
+			"appId":        "app.seyru.mobile",
+			"nonce":        ch.Nonce,
+			"token":        "integrity-verdict-token",
+			"popSignature": popSig,
+		},
+	})
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201 for valid attested route bootstrap, got %d", resp.StatusCode)
+	}
+
+	// Replaying the same nonce MUST fail
+	resp, _ = doJSON(t, http.MethodPost, tsEnf.URL+"/v1/routes", "", map[string]any{
+		"ownerPubKey": pubB64,
+		"mode":        "high",
+		"attestation": map[string]string{
+			"platform":     "android_play_integrity",
+			"appId":        "app.seyru.mobile",
+			"nonce":        ch.Nonce,
+			"token":        "integrity-verdict-token",
+			"popSignature": popSig,
+		},
+	})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on replayed attestation nonce, got %d", resp.StatusCode)
 	}
 }

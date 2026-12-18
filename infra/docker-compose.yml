@@ -1,3 +1,4 @@
+# Local development Docker Compose only (production uses native systemd + Nginx + Certbot on two OCI VMs).
 services:
   seyru-server:
     build:
@@ -18,9 +19,10 @@ services:
       SEYRU_BLOB_DIR: /var/lib/seyru/blobs
       SEYRU_CAP_HMAC_KEY: ${SEYRU_CAP_HMAC_KEY:?set SEYRU_CAP_HMAC_KEY}
       SEYRU_TURN_SECRET: ${SEYRU_TURN_SECRET:?set SEYRU_TURN_SECRET}
-      SEYRU_TURN_HOST: ${SEYRU_TURN_HOST:?set SEYRU_TURN_HOST}
+      SEYRU_TURN_HOST: ${SEYRU_TURN_HOST:-127.0.0.1}
       SEYRU_TURN_PORT: ${SEYRU_TURN_PORT:-3478}
       SEYRU_TURN_TLS_PORT: ${SEYRU_TURN_TLS_PORT:-5349}
+      SEYRU_ATTESTATION_MODE: ${SEYRU_ATTESTATION_MODE:-dev_isolated}
     volumes:
       - seyru_data:/var/lib/seyru
     ports:
@@ -32,23 +34,18 @@ services:
       timeout: 3s
       retries: 3
 
-  caddy:
-    image: caddy:2.8.4-alpine@sha256:af32e97399febea808609119bb21544d0265c58a02836576e32a2d082c262c17
+  nginx:
+    image: nginx:1.27.3-alpine@sha256:814a8e88df978ade80e584cc5b333144b9372a8e3c98872d07137dbf3b44d0e4
     restart: unless-stopped
-    read_only: true
     security_opt:
       - no-new-privileges:true
     depends_on:
       seyru-server:
         condition: service_healthy
-    environment:
-      SEYRU_DOMAIN: ${SEYRU_DOMAIN:-localhost}
     ports:
-      - "443:443"
+      - "127.0.0.1:8080:8080"
     volumes:
-      - ./Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
+      - ./oci/nginx/local-compose.conf:/etc/nginx/conf.d/default.conf:ro
 
   coturn:
     image: coturn/coturn:4.6.3-alpine@sha256:e2bca2f79a4269d7240de5872ab60a9305013ad37296d2acf14f9510874346be
@@ -65,11 +62,9 @@ services:
       - "-c"
       - "/etc/coturn/turnserver.conf"
       - "--static-auth-secret=${SEYRU_TURN_SECRET:?set SEYRU_TURN_SECRET}"
-      - "--external-ip=${SEYRU_PUBLIC_IP:?set SEYRU_PUBLIC_IP}"
+      - "--external-ip=${SEYRU_PUBLIC_IP:-127.0.0.1}"
     volumes:
       - ./coturn/turnserver.conf:/etc/coturn/turnserver.conf:ro
 
 volumes:
   seyru_data:
-  caddy_data:
-  caddy_config:

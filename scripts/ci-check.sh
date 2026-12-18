@@ -26,8 +26,9 @@ npm --prefix mobile run typecheck
 npm --prefix mobile run lint
 npm --prefix mobile test
 
-echo "=== [6/7] Two-client E2E & load tests against compiled Go binary ==="
-node --test e2e/two_client_e2e_test.mjs e2e/load_soak_test.mjs
+echo "=== [6/7] Two-client E2E, load & OCI gate tests ==="
+node --test e2e/two_client_e2e_test.mjs e2e/load_soak_test.mjs e2e/deploy_gate_test.mjs
+bash -n scripts/oci/*.sh infra/oci/seyru-deploy-receiver.sh
 
 echo "=== [7/7] Backup/restore, native bridge parity & Docker Compose checks ==="
 bash scripts/sbom-and-licenses.sh "$ROOT/release/sbom"

@@ -3,8 +3,16 @@ name: iOS Simulator Build
 on:
   push:
     branches: [main]
+    paths:
+      - "mobile/**"
+      - "design/**"
+      - ".github/workflows/ios.yml"
   pull_request:
     branches: [main]
+    paths:
+      - "mobile/**"
+      - "design/**"
+      - ".github/workflows/ios.yml"
   workflow_dispatch:
 
 permissions:

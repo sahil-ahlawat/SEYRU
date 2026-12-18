@@ -90,6 +90,8 @@ test('Two-client Android <-> iOS E2EE lifecycle, media, relay TURN, and zero-can
       SEYRU_BLOB_DIR: blobDir,
       SEYRU_CAP_HMAC_KEY: 'e2e-test-hmac-key-32-bytes-minimum',
       SEYRU_TURN_SECRET: 'e2e-test-turn-secret',
+      SEYRU_TURN_HOST: 'coturn.varjiis.com',
+      SEYRU_ATTESTATION_MODE: 'dev_isolated',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
@@ -324,18 +326,43 @@ test('Two-client Android <-> iOS E2EE lifecycle, media, relay TURN, and zero-can
   });
   assert.equal(delBlob.status, 200);
 
-  // 5. TURN credentials + relay-only SDP candidate filter verification (S04 / T06)
+  // 5. Call setup -> accept -> TURN credentials verification (S04 / T06)
+  const callRes = await fetch(`${baseUrl}/v1/calls`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${android.writeCapability}`,
+    },
+    body: JSON.stringify({ callerRouteId: android.routeId, calleeRouteId: ios.routeId }),
+  });
+  assert.equal(callRes.status, 201);
+  const { callId } = await callRes.json();
+
+  const accRes = await fetch(`${baseUrl}/v1/calls/${callId}/accept`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${ios.readCapability}`,
+    },
+    body: JSON.stringify({ routeId: ios.routeId }),
+  });
+  assert.equal(accRes.status, 200);
+
   const turnRes = await fetch(`${baseUrl}/v1/turn`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       authorization: `Bearer ${android.readCapability}`,
     },
-    body: JSON.stringify({ routeId: android.routeId }),
+    body: JSON.stringify({ routeId: android.routeId, callId }),
   });
   assert.equal(turnRes.status, 200);
   const turnCreds = await turnRes.json();
-  assert.ok(turnCreds.uris.some((u) => u.startsWith('turns:')));
+  assert.deepEqual(turnCreds.uris, [
+    'turns:coturn.varjiis.com:5349?transport=tcp',
+    'turn:coturn.varjiis.com:3478?transport=udp',
+    'turn:coturn.varjiis.com:3478?transport=tcp',
+  ]);
 
   // 6. Canary plaintext scan of server logs & SQLite DB file
   assert.equal(serverLogs.includes(canaryMessage), false, 'Canary plaintext leaked in server logs');

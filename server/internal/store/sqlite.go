@@ -99,6 +99,15 @@ type ReportCase struct {
 	DeleteAfterUTC string
 }
 
+type CallSession struct {
+	CallID        string
+	CallerRouteID string
+	CalleeRouteID string
+	Status        string
+	CreatedAtUTC  string
+	ExpiresAtUTC  string
+}
+
 type AggregateStats struct {
 	QueueDepth       int64 `json:"queueDepth"`
 	QueuedBytes      int64 `json:"queuedBytes"`
@@ -849,8 +858,148 @@ func (s *SQLiteStore) SweepExpired(ctx context.Context, now time.Time) ([]string
 	_, _ = tx.ExecContext(ctx, `DELETE FROM routes WHERE expires_at_utc <= ?`, nowStr)
 	_, _ = tx.ExecContext(ctx, `DELETE FROM report_cases WHERE delete_after_utc <= ?`, nowStr)
 	_, _ = tx.ExecContext(ctx, `DELETE FROM revocation_tombstones WHERE expires_at_utc <= ?`, nowStr)
+	_, _ = tx.ExecContext(ctx, `DELETE FROM calls WHERE expires_at_utc <= ?`, nowStr)
+	_, _ = tx.ExecContext(ctx, `DELETE FROM attestation_challenges WHERE expires_at_utc <= ?`, nowStr)
 
 	return expiredBlobPaths, tx.Commit()
+}
+
+func (s *SQLiteStore) SaveAttestationChallenge(ctx context.Context, nonce, createdAtUTC, expiresAtUTC string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO attestation_challenges(nonce, created_at_utc, expires_at_utc, used) VALUES(?, ?, ?, 0)`,
+		nonce, createdAtUTC, expiresAtUTC)
+	return err
+}
+
+func (s *SQLiteStore) ConsumeAttestationChallenge(ctx context.Context, nonce string, now time.Time) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var expStr string
+	var used int
+	err = tx.QueryRowContext(ctx, `SELECT expires_at_utc, used FROM attestation_challenges WHERE nonce = ?`, nonce).Scan(&expStr, &used)
+	if errors.Is(err, sql.ErrNoRows) || used != 0 {
+		return ErrUnauthorized
+	}
+	if err != nil {
+		return err
+	}
+	exp, err := time.Parse(time.RFC3339Nano, expStr)
+	if err != nil || !now.Before(exp) {
+		return ErrUnauthorized
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE attestation_challenges SET used = 1 WHERE nonce = ? AND used = 0`, nonce)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrUnauthorized
+	}
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) CreateCall(ctx context.Context, cs CallSession) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO calls(call_id, caller_route_id, callee_route_id, status, created_at_utc, expires_at_utc)
+		VALUES(?, ?, ?, 'ringing', ?, ?)`,
+		cs.CallID, cs.CallerRouteID, cs.CalleeRouteID, cs.CreatedAtUTC, cs.ExpiresAtUTC,
+	)
+	return err
+}
+
+func (s *SQLiteStore) AcceptCall(ctx context.Context, callID, actorRouteID string, now time.Time, newExpiresAtUTC string) (CallSession, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return CallSession{}, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var cs CallSession
+	err = tx.QueryRowContext(ctx, `
+		SELECT call_id, caller_route_id, callee_route_id, status, created_at_utc, expires_at_utc
+		FROM calls WHERE call_id = ?`, callID,
+	).Scan(&cs.CallID, &cs.CallerRouteID, &cs.CalleeRouteID, &cs.Status, &cs.CreatedAtUTC, &cs.ExpiresAtUTC)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CallSession{}, ErrNotFound
+	}
+	if err != nil {
+		return CallSession{}, err
+	}
+	exp, err := time.Parse(time.RFC3339Nano, cs.ExpiresAtUTC)
+	if err != nil || !now.Before(exp) {
+		return CallSession{}, ErrGone
+	}
+	if cs.CalleeRouteID != actorRouteID {
+		return CallSession{}, ErrUnauthorized
+	}
+	if cs.Status != "ringing" && cs.Status != "accepted" {
+		return CallSession{}, ErrInvalidTransition
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE calls SET status = 'accepted', expires_at_utc = ? WHERE call_id = ?`, newExpiresAtUTC, callID)
+	if err != nil {
+		return CallSession{}, err
+	}
+	cs.Status = "accepted"
+	cs.ExpiresAtUTC = newExpiresAtUTC
+	return cs, tx.Commit()
+}
+
+func (s *SQLiteStore) EndCall(ctx context.Context, callID, actorRouteID string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	res, err := s.db.ExecContext(ctx, `
+		UPDATE calls SET status = 'ended'
+		WHERE call_id = ? AND (caller_route_id = ? OR callee_route_id = ?)`,
+		callID, actorRouteID, actorRouteID,
+	)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrUnauthorized
+	}
+	return nil
+}
+
+func (s *SQLiteStore) VerifyAcceptedCallParticipant(ctx context.Context, callID, routeID string, now time.Time) (CallSession, error) {
+	var cs CallSession
+	err := s.db.QueryRowContext(ctx, `
+		SELECT call_id, caller_route_id, callee_route_id, status, created_at_utc, expires_at_utc
+		FROM calls WHERE call_id = ?`, callID,
+	).Scan(&cs.CallID, &cs.CallerRouteID, &cs.CalleeRouteID, &cs.Status, &cs.CreatedAtUTC, &cs.ExpiresAtUTC)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CallSession{}, ErrNotFound
+	}
+	if err != nil {
+		return CallSession{}, err
+	}
+	exp, err := time.Parse(time.RFC3339Nano, cs.ExpiresAtUTC)
+	if err != nil || !now.Before(exp) {
+		return CallSession{}, ErrGone
+	}
+	if cs.Status != "accepted" {
+		return CallSession{}, ErrInvalidTransition
+	}
+	if cs.CallerRouteID != routeID && cs.CalleeRouteID != routeID {
+		return CallSession{}, ErrUnauthorized
+	}
+	// Neither route may be revoked
+	var tombCount int
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM revocation_tombstones WHERE route_id IN (?, ?)`, cs.CallerRouteID, cs.CalleeRouteID).Scan(&tombCount)
+	if tombCount > 0 {
+		return CallSession{}, ErrGone
+	}
+	return cs, nil
 }
 
 func (s *SQLiteStore) AggregateStats(ctx context.Context, now time.Time) (AggregateStats, error) {

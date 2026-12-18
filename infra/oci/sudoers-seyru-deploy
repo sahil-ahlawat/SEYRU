@@ -1,0 +1,4 @@
+# Tight sudoers rules for seyru-deploy restricted SSH receiver
+Defaults:seyru-deploy !requiretty
+Defaults:seyru-deploy env_keep += "SSH_ORIGINAL_COMMAND"
+seyru-deploy ALL=(root) NOPASSWD: /usr/local/sbin/seyru-deploy-receiver

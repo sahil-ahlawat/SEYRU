@@ -27,7 +27,7 @@ interface PrivacySettingsScreenProps {
 export function PrivacySettingsScreen({
   mode,
   capabilities,
-  relayCallsDefault,
+  relayCallsDefault: _relayCallsDefault,
   pushEnabled,
   reducedMotion,
   hapticsEnabled,
@@ -70,22 +70,8 @@ export function PrivacySettingsScreen({
         </View>
 
         <View style={styles.card}>
-          <View style={styles.switchRow}>
-            <View style={styles.switchCopy}>
-              <Text style={styles.cardTitle}>
-                {en.settings.callRelayCard} · {relayCallsDefault ? 'On' : 'Off'}
-              </Text>
-              <Text style={styles.cardBody}>{en.settings.callRelayDesc}</Text>
-            </View>
-            <Switch
-              accessibilityLabel={en.settings.callRelayCard}
-              disabled={mode === 'maximum'}
-              value={mode === 'maximum' ? true : relayCallsDefault}
-              onValueChange={(v) => onTogglePreference('relayCallsDefault', v)}
-              trackColor={{ false: tokens.colors.raised, true: tokens.colors.mintBorder }}
-              thumbColor={relayCallsDefault ? tokens.colors.mint : tokens.colors.muted}
-            />
-          </View>
+          <Text style={styles.cardTitle}>{en.settings.callRelayCard} · Always on</Text>
+          <Text style={styles.cardBody}>{en.settings.callRelayDesc}</Text>
         </View>
 
         <View style={styles.card}>

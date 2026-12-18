@@ -20,7 +20,7 @@
     "react-native": "0.76.9",
     "react-native-safe-area-context": "4.14.0",
     "react-native-svg": "15.16.2",
-    "react-native-webrtc": "124.0.4"
+    "react-native-webrtc": "155.0.2"
   },
   "devDependencies": {
     "@babel/core": "7.29.20",

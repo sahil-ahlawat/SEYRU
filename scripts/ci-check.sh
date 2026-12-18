@@ -39,6 +39,43 @@ for f in Path("mobile/ios").rglob("*"):
     if f.suffix in (".plist", ".xcprivacy", ".entitlements", ".storyboard", ".xcscheme"):
         ET.parse(f)
 
+pbx_txt = Path("mobile/ios/Seyru.xcodeproj/project.pbxproj").read_text(encoding="utf-8")
+valid_isas = {
+    "PBXBuildFile", "PBXContainerItemProxy", "PBXFileReference",
+    "PBXFrameworksBuildPhase", "PBXGroup", "PBXNativeTarget",
+    "PBXProject", "PBXResourcesBuildPhase", "PBXShellScriptBuildPhase",
+    "PBXSourcesBuildPhase", "PBXTargetDependency", "XCBuildConfiguration",
+    "XCConfigurationList",
+}
+cur_sec = None
+pbx_defs = {}
+for lineno, line in enumerate(pbx_txt.splitlines(), 1):
+    mb = re.match(r"/\* Begin (\w+) section \*/", line.strip())
+    if mb:
+        cur_sec = mb.group(1)
+        assert cur_sec in valid_isas, f"Invalid pbxproj section {cur_sec} at line {lineno}"
+    elif re.match(r"/\* End \w+ section \*/", line.strip()):
+        cur_sec = None
+    mo = re.match(r"^\t\t([0-9A-F]{24})(?:\s+/\*.*?\*/)?\s*=\s*\{", line)
+    if mo:
+        uid = mo.group(1)
+        assert uid not in pbx_defs, f"Duplicate UUID {uid}"
+        pbx_defs[uid] = cur_sec
+    mi = re.search(r"\bisa\s*=\s*(\w+);", line)
+    if mi:
+        isa = mi.group(1)
+        assert isa in valid_isas, f"Invalid ISA {isa} at line {lineno}"
+        if cur_sec:
+            assert isa == cur_sec, f"ISA mismatch {isa} != {cur_sec} at line {lineno}"
+for rk in ("fileRef", "target", "targetProxy", "productReference", "productRefGroup", "mainGroup", "buildConfigurationList", "rootObject", "containerPortal"):
+    for m in re.finditer(rf"\b{rk}\s*=\s*([0-9A-F]{{24}})\b", pbx_txt):
+        assert m.group(1) in pbx_defs, f"Dangling {rk} ref {m.group(1)}"
+for ak in ("children", "files", "buildPhases", "dependencies", "buildConfigurations", "targets"):
+    for m in re.finditer(rf"\b{ak}\s*=\s*\((.*?)\);", pbx_txt, re.S):
+        for uid in re.findall(r"\b([0-9A-F]{24})\b", m.group(1)):
+            assert uid in pbx_defs, f"Dangling {ak} ref {uid}"
+print(f"Xcode project.pbxproj structural check OK ({len(pbx_defs)} objects)")
+
 ts = Path("mobile/src/native/SeyruSecurityBridge.ts").read_text()
 spec_block = re.search(r"export interface SeyruNativeModuleSpec \{(.*?)\n\}", ts, re.S).group(1)
 ts_methods = set(re.findall(r"^\s*([a-zA-Z0-9_]+)\(", spec_block, re.M))

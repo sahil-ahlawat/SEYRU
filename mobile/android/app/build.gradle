@@ -4,6 +4,9 @@ apply plugin: "com.facebook.react"
 
 react {
     autolinkLibrariesWithApp()
+    if (project.hasProperty("embedDebugBundle")) {
+        debuggableVariants = []
+    }
 }
 
 android {

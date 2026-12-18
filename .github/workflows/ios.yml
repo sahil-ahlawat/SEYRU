@@ -40,6 +40,8 @@ jobs:
 
       - name: Build Seyru for iOS Simulator
         working-directory: mobile/ios
+        env:
+          FORCE_BUNDLING: "1"
         run: |
           xcodebuild \
             -workspace Seyru.xcworkspace \
@@ -53,8 +55,10 @@ jobs:
 
       - name: Run SeyruTests on iOS Simulator
         working-directory: mobile/ios
+        env:
+          FORCE_BUNDLING: "1"
         run: |
-          SIM_ID=$(xcrun simctl list devices available iPhone -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) for x in d[k] if 'iPhone' in x['name']))")
+          SIM_ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if x.get('isAvailable') and 'iPhone' in x['name']))")
           xcodebuild \
             -workspace Seyru.xcworkspace \
             -scheme Seyru \

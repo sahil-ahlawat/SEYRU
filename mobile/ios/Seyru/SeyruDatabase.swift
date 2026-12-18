@@ -31,6 +31,7 @@ public struct MessageRow {
 public final class SeyruDatabase {
     private var db: OpaquePointer?
     private let queue = DispatchQueue(label: "app.seyru.mobile.db")
+    private let sqliteTransient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     public init(directoryUrl: URL) throws {
         try FileManager.default.createDirectory(at: directoryUrl, withIntermediateDirectories: true)
@@ -132,10 +133,10 @@ public final class SeyruDatabase {
             VALUES(?, ?, ?, 1, 0, 0, ?, ?);
             """
             if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(stmt, 1, (routeId as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 2, (alias as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 3, (fp as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 4, (mode as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 1, (routeId as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, (alias as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 3, (fp as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 4, (mode as NSString).utf8String, -1, sqliteTransient)
                 sqlite3_bind_int64(stmt, 5, nowMs)
                 sqlite3_step(stmt)
             }
@@ -186,8 +187,8 @@ public final class SeyruDatabase {
         queue.sync {
             var stmt: OpaquePointer?
             if sqlite3_prepare_v2(db, "UPDATE contacts SET local_alias = ? WHERE route_id = ?;", -1, &stmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(stmt, 1, (alias as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 2, (routeId as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 1, (alias as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, (routeId as NSString).utf8String, -1, sqliteTransient)
                 sqlite3_step(stmt)
             }
             sqlite3_finalize(stmt)
@@ -201,7 +202,7 @@ public final class SeyruDatabase {
                 ? "UPDATE contacts SET blocked = 1 WHERE route_id = ?;"
                 : "UPDATE contacts SET blocked = 0, verified = 0 WHERE route_id = ?;"
             if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(stmt, 1, (routeId as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 1, (routeId as NSString).utf8String, -1, sqliteTransient)
                 sqlite3_step(stmt)
             }
             sqlite3_finalize(stmt)
@@ -212,7 +213,7 @@ public final class SeyruDatabase {
         queue.sync {
             var stmt: OpaquePointer?
             if sqlite3_prepare_v2(db, "DELETE FROM contacts WHERE route_id = ?;", -1, &stmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(stmt, 1, (routeId as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 1, (routeId as NSString).utf8String, -1, sqliteTransient)
                 sqlite3_step(stmt)
             }
             sqlite3_finalize(stmt)
@@ -224,12 +225,12 @@ public final class SeyruDatabase {
             var stmt: OpaquePointer?
             let sql = "INSERT OR REPLACE INTO invites(invite_id, route_id, invite_secret, peer_fp, safety_code, agreed_mode, expires_at_ms) VALUES(?, ?, ?, ?, ?, ?, ?);"
             if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(stmt, 1, (inviteId as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 2, (routeId as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 3, (secret as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 4, (fp as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 5, (safetyCode as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 6, (mode as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 1, (inviteId as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, (routeId as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 3, (secret as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 4, (fp as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 5, (safetyCode as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 6, (mode as NSString).utf8String, -1, sqliteTransient)
                 sqlite3_bind_int64(stmt, 7, expMs)
                 sqlite3_step(stmt)
             }
@@ -242,7 +243,7 @@ public final class SeyruDatabase {
             var stmt: OpaquePointer?
             var found: (String, String, String)?
             if sqlite3_prepare_v2(db, "SELECT route_id, peer_fp, agreed_mode FROM invites WHERE invite_id = ?;", -1, &stmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(stmt, 1, (inviteId as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 1, (inviteId as NSString).utf8String, -1, sqliteTransient)
                 if sqlite3_step(stmt) == SQLITE_ROW {
                     found = (
                         String(cString: sqlite3_column_text(stmt, 0)),
@@ -266,7 +267,7 @@ public final class SeyruDatabase {
     private func deleteInviteLocked(_ inviteId: String) {
         var stmt: OpaquePointer?
         if sqlite3_prepare_v2(db, "DELETE FROM invites WHERE invite_id = ?;", -1, &stmt, nil) == SQLITE_OK {
-            sqlite3_bind_text(stmt, 1, (inviteId as NSString).utf8String, -1, nil)
+            sqlite3_bind_text(stmt, 1, (inviteId as NSString).utf8String, -1, sqliteTransient)
             sqlite3_step(stmt)
         }
         sqlite3_finalize(stmt)
@@ -280,13 +281,13 @@ public final class SeyruDatabase {
             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """
             if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(stmt, 1, (row.messageHandle as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 2, (row.routeId as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 3, (row.direction as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 4, (row.kind as NSString).utf8String, -1, nil)
-                sqlite3_bind_text(stmt, 5, (row.status as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 1, (row.messageHandle as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, (row.routeId as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 3, (row.direction as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 4, (row.kind as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 5, (row.status as NSString).utf8String, -1, sqliteTransient)
                 row.sealedPayload.withUnsafeBytes { raw in
-                    sqlite3_bind_blob(stmt, 6, raw.baseAddress, Int32(row.sealedPayload.count), nil)
+                    sqlite3_bind_blob(stmt, 6, raw.baseAddress, Int32(row.sealedPayload.count), sqliteTransient)
                 }
                 sqlite3_bind_int(stmt, 7, Int32(row.viewOnceSeconds))
                 sqlite3_bind_int(stmt, 8, row.consumed ? 1 : 0)
@@ -307,7 +308,7 @@ public final class SeyruDatabase {
             FROM messages WHERE route_id = ? AND expires_at_ms > ? ORDER BY created_at_ms ASC;
             """
             if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(stmt, 1, (routeId as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 1, (routeId as NSString).utf8String, -1, sqliteTransient)
                 sqlite3_bind_int64(stmt, 2, nowMs)
                 while sqlite3_step(stmt) == SQLITE_ROW {
                     let blobPtr = sqlite3_column_blob(stmt, 5)
@@ -341,7 +342,7 @@ public final class SeyruDatabase {
             FROM messages WHERE message_handle = ?;
             """
             if sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(stmt, 1, (messageHandle as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 1, (messageHandle as NSString).utf8String, -1, sqliteTransient)
                 if sqlite3_step(stmt) == SQLITE_ROW {
                     let blobPtr = sqlite3_column_blob(stmt, 5)
                     let blobLen = Int(sqlite3_column_bytes(stmt, 5))
@@ -370,7 +371,7 @@ public final class SeyruDatabase {
             var stmt: OpaquePointer?
             var changed = 0
             if sqlite3_prepare_v2(db, "UPDATE messages SET consumed = 1 WHERE message_handle = ? AND consumed = 0;", -1, &stmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(stmt, 1, (messageHandle as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 1, (messageHandle as NSString).utf8String, -1, sqliteTransient)
                 if sqlite3_step(stmt) == SQLITE_DONE {
                     changed = Int(sqlite3_changes(db))
                 }
@@ -384,7 +385,7 @@ public final class SeyruDatabase {
         queue.sync {
             var stmt: OpaquePointer?
             if sqlite3_prepare_v2(db, "DELETE FROM messages WHERE route_id = ? AND direction = 'in' AND kind = 'text';", -1, &stmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(stmt, 1, (routeId as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 1, (routeId as NSString).utf8String, -1, sqliteTransient)
                 sqlite3_step(stmt)
             }
             sqlite3_finalize(stmt)
@@ -395,7 +396,7 @@ public final class SeyruDatabase {
         queue.sync {
             var stmt: OpaquePointer?
             if sqlite3_prepare_v2(db, "DELETE FROM messages WHERE route_id = ?;", -1, &stmt, nil) == SQLITE_OK {
-                sqlite3_bind_text(stmt, 1, (routeId as NSString).utf8String, -1, nil)
+                sqlite3_bind_text(stmt, 1, (routeId as NSString).utf8String, -1, sqliteTransient)
                 sqlite3_step(stmt)
             }
             sqlite3_finalize(stmt)

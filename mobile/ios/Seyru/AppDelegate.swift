@@ -1,5 +1,4 @@
 import UIKit
-import React
 
 @main
 class AppDelegate: RCTAppDelegate {
@@ -35,6 +34,9 @@ class AppDelegate: RCTAppDelegate {
 
     override func bundleURL() -> URL? {
         #if DEBUG
+        if let bundled = Bundle.main.url(forResource: "main", withExtension: "jsbundle") {
+            return bundled
+        }
         return RCTBundleURLProvider.sharedSettings().jsBundleURL(forBundleRoot: "index")
         #else
         return Bundle.main.url(forResource: "main", withExtension: "jsbundle")

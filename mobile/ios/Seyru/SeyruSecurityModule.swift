@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import React
 import Security
 import UIKit
 

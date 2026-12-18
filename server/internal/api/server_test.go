@@ -66,6 +66,12 @@ func newTestEnv(t *testing.T) *testEnv {
 	if err := st.ApplyMigrationSQL(ctx, 2, migrations.CallsAndAttestationUpSQL); err != nil {
 		t.Fatal(err)
 	}
+	if err := st.ApplyMigrationSQL(ctx, 3, migrations.DeliveryDedupUpSQL); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ApplyMigrationSQL(ctx, 0, migrations.DeliveryDedupDownSQL); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.ApplyMigrationSQL(ctx, 0, migrations.CallsAndAttestationDownSQL); err != nil {
 		t.Fatal(err)
 	}
@@ -76,6 +82,9 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 	if err := st.ApplyMigrationSQL(ctx, 2, migrations.CallsAndAttestationUpSQL); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.ApplyMigrationSQL(ctx, 3, migrations.DeliveryDedupUpSQL); err != nil {
 		t.Fatal(err)
 	}
 
@@ -352,11 +361,12 @@ func TestEnvelopeDedupStreamAckPushAndCanaryScan(t *testing.T) {
 
 func TestBlobLifecycleTurnChallengeRevokeAndModeration(t *testing.T) {
 	env := newTestEnv(t)
-	alice := env.createRoute(t, "maximum")
+	maxRoute := env.createRoute(t, "maximum")
+	alice := env.createRoute(t, "high")
 
 	// Maximum mode rejects offline envelope when no stream is connected
-	resp, _ := doJSON(t, http.MethodPost, env.pub.URL+"/v1/envelopes", alice.WriteCapability, map[string]any{
-		"routeId":       alice.RouteID,
+	resp, _ := doJSON(t, http.MethodPost, env.pub.URL+"/v1/envelopes", maxRoute.WriteCapability, map[string]any{
+		"routeId":       maxRoute.RouteID,
 		"deliveryId":    "max-offline-reject",
 		"payloadBase64": base64.StdEncoding.EncodeToString([]byte("cipher")),
 		"liveOnly":      true,
@@ -365,9 +375,19 @@ func TestBlobLifecycleTurnChallengeRevokeAndModeration(t *testing.T) {
 		t.Fatalf("expected 409 for offline maximum mode, got %d", resp.StatusCode)
 	}
 
-	// Blob scoped tokens
+	// Maximum mode MUST reject durable blob leases (no persistent media storage)
 	chunk := []byte("encrypted-media-chunk-0")
 	sum := sha256.Sum256(chunk)
+	resp, _ = doJSON(t, http.MethodPost, env.pub.URL+"/v1/blobs", maxRoute.WriteCapability, map[string]any{
+		"routeId":        maxRoute.RouteID,
+		"sizeBytes":      len(chunk),
+		"sha256Expected": hex.EncodeToString(sum[:]),
+	})
+	if resp.StatusCode != http.StatusUnprocessableEntity {
+		t.Fatalf("expected 422 for blob lease on maximum route, got %d", resp.StatusCode)
+	}
+
+	// Blob scoped tokens (high mode)
 	resp, body := doJSON(t, http.MethodPost, env.pub.URL+"/v1/blobs", alice.WriteCapability, map[string]any{
 		"routeId":        alice.RouteID,
 		"sizeBytes":      len(chunk),

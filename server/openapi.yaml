@@ -101,6 +101,14 @@ paths:
           description: Payload > 64 KiB or route quota exceeded
         "429":
           description: Rate limited
+  /v1/mux:
+    get:
+      summary: Upgrade to multiplexed foreground delivery WebSocket (seyru-mux-v1)
+      description: >
+        One foreground socket per active device. Capability tokens and route IDs travel only inside encrypted TLS WebSocket subscribe frames, never in URLs or headers.
+      responses:
+        "101":
+          description: Switching Protocols to Multiplexed WebSocket
   /v1/stream:
     get:
       summary: Upgrade to authenticated WSS delivery stream

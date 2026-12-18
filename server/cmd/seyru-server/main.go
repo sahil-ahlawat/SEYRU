@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"time"
 
@@ -21,7 +22,19 @@ func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	cfg := config.LoadFromEnv()
 
-	st, err := store.OpenSQLite(cfg.DBPath)
+	if cfg.GoMemLimitMiB > 0 {
+		debug.SetMemoryLimit(cfg.GoMemLimitMiB << 20)
+	}
+
+	st, err := store.OpenSQLiteWithConfig(cfg.DBPath, store.PoolConfig{
+		MaxOpenConns:      cfg.SQLiteMaxOpenConns,
+		MaxIdleConns:      cfg.SQLiteMaxIdleConns,
+		CacheSizeKB:       cfg.SQLiteCacheSizeKB,
+		Synchronous:       cfg.SQLiteSynchronous,
+		SplitReadPool:     cfg.SQLiteSplitReadPool,
+		JournalSizeLimit:  cfg.SQLiteJournalLimitBytes,
+		WALAutoCheckpoint: 1000,
+	})
 	if err != nil {
 		logger.Error("failed_open_db", "err", err.Error())
 		os.Exit(1)
@@ -36,6 +49,10 @@ func main() {
 		logger.Error("failed_apply_migration_2", "err", err.Error())
 		os.Exit(1)
 	}
+	if err := st.ApplyMigrationSQL(context.Background(), 3, migrations.DeliveryDedupUpSQL); err != nil {
+		logger.Error("failed_apply_migration_3", "err", err.Error())
+		os.Exit(1)
+	}
 
 	blobStore, err := blob.NewLocalBlobStore(cfg.BlobDir)
 	if err != nil {
@@ -43,7 +60,16 @@ func main() {
 		os.Exit(1)
 	}
 
-	srv := api.NewServer(cfg, st, blobStore, &push.NoopRecordingDispatcher{}, logger)
+	pushDisp, pushWarnings, err := push.NewDispatcherFromConfig(cfg)
+	if err != nil {
+		logger.Error("failed_init_push_dispatcher", "err", err.Error())
+		os.Exit(1)
+	}
+	for _, w := range pushWarnings {
+		logger.Warn("push_config_notice", "notice", w)
+	}
+
+	srv := api.NewServer(cfg, st, blobStore, pushDisp, logger)
 
 	publicHTTP := &http.Server{
 		Addr:              cfg.ListenAddr,

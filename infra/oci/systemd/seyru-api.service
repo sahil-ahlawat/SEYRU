@@ -24,6 +24,7 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 CapabilityBoundingSet=
+Environment=GOMEMLIMIT=384MiB
 MemoryMax=512M
 LimitNOFILE=16384
 

@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -12,7 +11,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
-	"sync"
+	"strings"
 	"time"
 
 	"github.com/coder/websocket"
@@ -35,9 +34,7 @@ type Server struct {
 	metrics  *metrics.AggregateMetrics
 	logger   *slog.Logger
 	verifier *attestation.Verifier
-
-	subsMu sync.Mutex
-	subs   map[string]map[chan store.Envelope]struct{}
+	hub      *deliveryHub
 }
 
 func NewServer(
@@ -59,7 +56,7 @@ func NewServer(
 		metrics:  &metrics.AggregateMetrics{},
 		logger:   logger,
 		verifier: verifier,
-		subs:     make(map[string]map[chan store.Envelope]struct{}),
+		hub:      newDeliveryHub(cfg.MaxActiveStreams),
 	}
 }
 
@@ -82,6 +79,7 @@ func (s *Server) PublicRouter() http.Handler {
 
 		r.Post("/envelopes", s.handlePostEnvelope)
 		r.Get("/stream", s.handleStream)
+		r.Get("/mux", s.handleMux)
 		r.Post("/acks", s.handleAck)
 
 		r.Post("/blobs", s.handleCreateBlob)
@@ -135,13 +133,30 @@ func (s *Server) handleReady(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ready"})
 }
 
-func (s *Server) handleAttestationChallenge(w http.ResponseWriter, r *http.Request) {
-	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if ip == "" {
-		ip = "unknown"
+func (s *Server) clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
 	}
+	parsedPeer := net.ParseIP(strings.TrimSpace(host))
+	// Only trust X-Real-IP supplied directly by the loopback reverse proxy (never X-Forwarded-For).
+	if s.cfg.TrustLoopbackProxyIP && parsedPeer != nil && parsedPeer.IsLoopback() {
+		if realIP := strings.TrimSpace(r.Header.Get("X-Real-IP")); realIP != "" {
+			if parsedReal := net.ParseIP(realIP); parsedReal != nil {
+				return parsedReal.String()
+			}
+		}
+	}
+	if parsedPeer != nil {
+		return parsedPeer.String()
+	}
+	return "unknown"
+}
+
+func (s *Server) handleAttestationChallenge(w http.ResponseWriter, r *http.Request) {
+	ip := s.clientIP(r)
 	now := time.Now().UTC()
-	allowed, err := s.store.CheckRateLimit(r.Context(), "attest:"+ip, 15, 0.25, now)
+	allowed, err := s.store.CheckRateLimit(r.Context(), "attest:"+ip, 60, 1.0, now)
 	if err != nil || !allowed {
 		w.Header().Set("Retry-After", "10")
 		writeErr(w, http.StatusTooManyRequests, "rate_limited")
@@ -165,12 +180,9 @@ func (s *Server) handleAttestationChallenge(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleCreateRoute(w http.ResponseWriter, r *http.Request) {
-	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
-	if ip == "" {
-		ip = "unknown"
-	}
+	ip := s.clientIP(r)
 	now := time.Now().UTC()
-	allowed, err := s.store.CheckRateLimit(r.Context(), "bootstrap:"+ip, 20, 0.5, now)
+	allowed, err := s.store.CheckRateLimit(r.Context(), "bootstrap:"+ip, 120, 2.0, now)
 	if err != nil || !allowed {
 		w.Header().Set("Retry-After", "5")
 		writeErr(w, http.StatusTooManyRequests, "rate_limited")
@@ -327,7 +339,7 @@ func (s *Server) handleDeleteRoute(w http.ResponseWriter, r *http.Request) {
 	for _, p := range blobPaths {
 		_ = s.blobs.RemoveBlob(p)
 	}
-	s.closeRouteStreams(routeID)
+	s.hub.revokeRoute(routeID)
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true})
 }
 
@@ -466,12 +478,13 @@ func (s *Server) handlePostEnvelope(w http.ResponseWriter, r *http.Request) {
 
 	// Reject oversized envelopes BEFORE buffering (B01: <= 64 KiB payload + JSON wrapper)
 	var req struct {
-		RouteID           string `json:"routeId"`
-		DeliveryID        string `json:"deliveryId"`
-		PayloadBase64     string `json:"payloadBase64"`
-		TTLSeconds        int64  `json:"ttlSeconds"`
-		LiveOnly          bool   `json:"liveOnly"`
-		WakeKind          string `json:"wakeKind"`
+		RouteID       string `json:"routeId"`
+		DeliveryID    string `json:"deliveryId"`
+		PayloadBase64 string `json:"payloadBase64"`
+		TTLSeconds    int64  `json:"ttlSeconds"`
+		LiveOnly      bool   `json:"liveOnly"`
+		WakeKind      string `json:"wakeKind"`
+		MediaType     string `json:"mediaType,omitempty"`
 	}
 	if !readBoundedJSON(w, r, s.cfg.MaxEnvelopeBytes+8192, &req) {
 		return
@@ -504,9 +517,42 @@ func (s *Server) handlePostEnvelope(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Maximum mode / live-only rejects offline queuing if peer has no active stream (B02)
-	if (route.Mode == "maximum" || req.LiveOnly) && !s.hasActiveStream(req.RouteID) {
-		writeErr(w, http.StatusConflict, "peer_offline_live_only")
+	// Strict Maximum / liveOnly split BEFORE any durable SQLite, WAL, dedup, blob, or wake write.
+	isLiveOnly := route.Mode == "maximum" || req.LiveOnly
+	if isLiveOnly {
+		if req.MediaType != "" && req.MediaType != "text" {
+			writeErr(w, http.StatusUnprocessableEntity, "unsupported_live_media")
+			return
+		}
+		if !s.hub.hasActiveSubscriber(req.RouteID) {
+			writeErr(w, http.StatusConflict, "peer_offline_live_only")
+			return
+		}
+		expAt := now.Add(30 * time.Second).Format(time.RFC3339Nano)
+		delivered, overflowed := s.hub.deliverLiveOnly(req.RouteID, liveMessage{
+			RouteID:           req.RouteID,
+			DeliveryID:        req.DeliveryID,
+			PayloadCiphertext: rawPayload,
+			CreatedAtUTC:      now.Format(time.RFC3339Nano),
+			ExpiresAtUTC:      expAt,
+		})
+		if delivered == 0 {
+			if overflowed {
+				writeErr(w, http.StatusServiceUnavailable, "live_backpressure_full")
+				return
+			}
+			writeErr(w, http.StatusConflict, "peer_offline_live_only")
+			return
+		}
+		s.metrics.EnvelopesAccepted.Add(1)
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"routeId":      req.RouteID,
+			"deliveryId":   req.DeliveryID,
+			"seq":          0,
+			"deduped":      false,
+			"liveOnly":     true,
+			"expiresAtUtc": expAt,
+		})
 		return
 	}
 
@@ -538,7 +584,7 @@ func (s *Server) handlePostEnvelope(w http.ResponseWriter, r *http.Request) {
 		s.metrics.EnvelopesDeduped.Add(1)
 	} else {
 		s.metrics.EnvelopesAccepted.Add(1)
-		s.publishEnvelope(stored)
+		s.hub.notifyDurable(stored.RouteID)
 		if route.Mode != "maximum" {
 			if pm, pErr := s.store.GetPushMapping(r.Context(), req.RouteID); pErr == nil && pm.PushEnabled {
 				kind := push.WakeMessage
@@ -573,59 +619,39 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	afterSeq := int64(0)
-	if cur := r.Header.Get("X-Seyru-After-Seq"); cur != "" {
-		if parsed, err := strconv.ParseInt(cur, 10, 64); err == nil && parsed >= 0 {
-			afterSeq = parsed
-		}
+	afterSeq := parseAfterSeqHeader(r)
+	sess, err := s.hub.newSession(
+		r.Context(),
+		"stream",
+		1,
+		s.cfg.MaxSessionLiveCount,
+		s.cfg.MaxSessionLiveBytes,
+	)
+	if err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "too_many_streams")
+		return
 	}
 
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
+		s.hub.removeSession(sess)
 		return
 	}
-	defer func() { _ = conn.Close(websocket.StatusNormalClosure, "closed") }()
+	conn.SetReadLimit(maxWSReadBytes)
+	defer func() {
+		s.hub.removeSession(sess)
+		_ = conn.Close(websocket.StatusNormalClosure, "closed")
+	}()
 
 	s.metrics.ActiveStreams.Add(1)
 	defer s.metrics.ActiveStreams.Add(-1)
 
-	ch := make(chan store.Envelope, 64)
-	s.addSub(routeID, ch)
-	defer s.removeSub(routeID, ch)
-
-	ctx := r.Context()
-	// Gap repair: drain pending unacknowledged envelopes > afterSeq
-	pending, err := s.store.ListPendingEnvelopes(ctx, routeID, afterSeq, time.Now().UTC(), 200)
-	if err == nil {
-		for _, env := range pending {
-			if sendErr := writeStreamEnvelope(ctx, conn, env); sendErr != nil {
-				return
-			}
-			s.metrics.EnvelopesDelivered.Add(1)
-		}
+	if _, err := s.hub.subscribe(sess, route, afterSeq, true); err != nil {
+		return
 	}
 
-	pingTicker := time.NewTicker(25 * time.Second)
-	defer pingTicker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-pingTicker.C:
-			if err := conn.Ping(ctx); err != nil {
-				return
-			}
-		case env, ok := <-ch:
-			if !ok {
-				return
-			}
-			if err := writeStreamEnvelope(ctx, conn, env); err != nil {
-				return
-			}
-			s.metrics.EnvelopesDelivered.Add(1)
-		}
-	}
+	go s.runLegacyStreamReader(sess, conn)
+	s.runSessionWriter(sess, conn)
 }
 
 func (s *Server) handleAck(w http.ResponseWriter, r *http.Request) {
@@ -678,6 +704,14 @@ func (s *Server) handleCreateBlob(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
+	if route.Mode == "maximum" {
+		writeErr(w, http.StatusUnprocessableEntity, "unsupported_live_media")
+		return
+	}
+	if err := s.blobs.HasDiskHeadroom(s.cfg.MinFreeDiskBytes, req.SizeBytes); err != nil {
+		writeErr(w, http.StatusInsufficientStorage, "disk_headroom_exceeded")
+		return
+	}
 	blobID, err := auth.NewOpaqueID()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal_error")
@@ -710,6 +744,10 @@ func (s *Server) handleCreateBlob(w http.ResponseWriter, r *http.Request) {
 		ExpiresAtUTC:   exp,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrQuotaExceeded) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "quota_exceeded")
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "blob_create_failed")
 		return
 	}
@@ -740,26 +778,34 @@ func (s *Server) handlePutChunk(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1024*1024+1)
-	data, err := io.ReadAll(r.Body)
-	if err != nil {
-		writeErr(w, http.StatusRequestEntityTooLarge, "chunk_too_large")
-		return
-	}
-	if lease.UploadedBytes+int64(len(data)) > lease.ReservedBytes {
+	maxRemain := lease.ReservedBytes - lease.UploadedBytes
+	if maxRemain <= 0 {
 		writeErr(w, http.StatusRequestEntityTooLarge, "exceeds_reserved_size")
 		return
 	}
-	if err := s.blobs.WriteChunk(lease.StorageRelPath, idx, data); err != nil {
+	if maxRemain > 1024*1024 {
+		maxRemain = 1024 * 1024
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxRemain+1)
+	written, shaHex, err := s.blobs.WriteChunkStream(lease.StorageRelPath, idx, r.Body, maxRemain)
+	if err != nil {
+		if errors.Is(err, blob.ErrChunkTooLarge) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "exceeds_reserved_size")
+			return
+		}
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeErr(w, http.StatusRequestEntityTooLarge, "chunk_too_large")
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "chunk_write_failed")
 		return
 	}
-	sum := sha256.Sum256(data)
-	if err := s.store.RecordBlobChunk(r.Context(), blobID, idx, int64(len(data)), hex.EncodeToString(sum[:])); err != nil {
+	if err := s.store.RecordBlobChunk(r.Context(), blobID, idx, written, shaHex); err != nil {
 		writeErr(w, http.StatusInternalServerError, "chunk_record_failed")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"chunkIndex": idx, "bytes": len(data)})
+	writeJSON(w, http.StatusOK, map[string]any{"chunkIndex": idx, "bytes": written})
 }
 
 func (s *Server) handleFinalizeBlob(w http.ResponseWriter, r *http.Request) {
@@ -802,14 +848,17 @@ func (s *Server) handleGetChunk(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	data, err := s.blobs.ReadChunk(lease.StorageRelPath, idx)
+	f, sz, err := s.blobs.OpenChunk(lease.StorageRelPath, idx)
 	if err != nil {
 		writeErr(w, http.StatusNotFound, "chunk_not_found")
 		return
 	}
+	defer func() { _ = f.Close() }()
 	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(sz, 10))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(data)
+	buf := make([]byte, 32*1024)
+	_, _ = io.CopyBuffer(w, f, buf)
 }
 
 func (s *Server) handleDeleteBlob(w http.ResponseWriter, r *http.Request) {
@@ -1168,71 +1217,10 @@ func (s *Server) handleAdminReportDecision(w http.ResponseWriter, r *http.Reques
 			for _, p := range paths {
 				_ = s.blobs.RemoveBlob(p)
 			}
-			s.closeRouteStreams(rc.RouteID)
+			s.hub.revokeRoute(rc.RouteID)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"updated": true, "status": req.Status})
-}
-
-func (s *Server) addSub(routeID string, ch chan store.Envelope) {
-	s.subsMu.Lock()
-	defer s.subsMu.Unlock()
-	if s.subs[routeID] == nil {
-		s.subs[routeID] = make(map[chan store.Envelope]struct{})
-	}
-	s.subs[routeID][ch] = struct{}{}
-}
-
-func (s *Server) removeSub(routeID string, ch chan store.Envelope) {
-	s.subsMu.Lock()
-	defer s.subsMu.Unlock()
-	if m := s.subs[routeID]; m != nil {
-		delete(m, ch)
-		if len(m) == 0 {
-			delete(s.subs, routeID)
-		}
-	}
-}
-
-func (s *Server) hasActiveStream(routeID string) bool {
-	s.subsMu.Lock()
-	defer s.subsMu.Unlock()
-	return len(s.subs[routeID]) > 0
-}
-
-func (s *Server) publishEnvelope(env store.Envelope) {
-	s.subsMu.Lock()
-	defer s.subsMu.Unlock()
-	for ch := range s.subs[env.RouteID] {
-		select {
-		case ch <- env:
-		default:
-		}
-	}
-}
-
-func (s *Server) closeRouteStreams(routeID string) {
-	s.subsMu.Lock()
-	defer s.subsMu.Unlock()
-	for ch := range s.subs[routeID] {
-		close(ch)
-	}
-	delete(s.subs, routeID)
-}
-
-func writeStreamEnvelope(ctx context.Context, conn *websocket.Conn, env store.Envelope) error {
-	frame, err := json.Marshal(map[string]any{
-		"type":          "envelope",
-		"seq":           env.Seq,
-		"deliveryId":    env.DeliveryID,
-		"payloadBase64": base64.StdEncoding.EncodeToString(env.PayloadCiphertext),
-		"createdAtUtc":  env.CreatedAtUTC,
-		"expiresAtUtc":  env.ExpiresAtUTC,
-	})
-	if err != nil {
-		return err
-	}
-	return conn.Write(ctx, websocket.MessageText, frame)
 }
 
 func readBoundedJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, dst any) bool {

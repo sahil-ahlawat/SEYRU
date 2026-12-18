@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,15 @@ var (
 	ErrRateLimited       = errors.New("rate limited")
 	ErrPayloadMismatch   = errors.New("delivery id payload mismatch")
 	ErrInvalidTransition = errors.New("invalid state transition")
+)
+
+const (
+	rateMaxBuckets      = 16384
+	rateIdleTTLMs       = 10 * 60_000
+	rateThrottledTTLMs  = 60 * 60_000
+	ratePruneIntervalMs = 30_000
+	rateOverflowShards  = 16
+	ackBatchSize        = 100
 )
 
 type Route struct {
@@ -51,17 +61,17 @@ type Envelope struct {
 }
 
 type Invitation struct {
-	InviteID            string
-	CreatorRouteID      string
-	InviteSecretDigest  []byte
-	CreatorBundleEnc    string
-	RedeemerRouteID     string
-	RedeemerBundleEnc   string
-	CreatorConfirmed    bool
-	RedeemerConfirmed   bool
-	Status              string
-	CreatedAtUTC        string
-	ExpiresAtUTC        string
+	InviteID           string
+	CreatorRouteID     string
+	InviteSecretDigest []byte
+	CreatorBundleEnc   string
+	RedeemerRouteID    string
+	RedeemerBundleEnc  string
+	CreatorConfirmed   bool
+	RedeemerConfirmed  bool
+	Status             string
+	CreatedAtUTC       string
+	ExpiresAtUTC       string
 }
 
 type BlobLease struct {
@@ -117,30 +127,76 @@ type AggregateStats struct {
 	OldestExpiredLag int64 `json:"oldestExpiredLagSeconds"`
 }
 
+// PoolConfig controls SQLite connection budget, cache size suggestion, WAL growth cap, and synchronous durability.
+type PoolConfig struct {
+	MaxOpenConns      int
+	MaxIdleConns      int
+	CacheSizeKB       int
+	Synchronous       string
+	SplitReadPool     bool
+	JournalSizeLimit  int64
+	WALAutoCheckpoint int
+}
+
+func DefaultPoolConfig() PoolConfig {
+	return PoolConfig{
+		MaxOpenConns:      4,
+		MaxIdleConns:      2,
+		CacheSizeKB:       -4096,
+		Synchronous:       "FULL",
+		SplitReadPool:     false,
+		JournalSizeLimit:  16 * 1024 * 1024,
+		WALAutoCheckpoint: 1000,
+	}
+}
+
 type memRateBucket struct {
-	tokens float64
-	lastMs int64
+	tokens   float64
+	capacity float64
+	lastMs   int64
 }
 
 // SQLiteStore implements serialized-writer SQLite WAL persistence (B01/B02).
 type SQLiteStore struct {
 	db          *sql.DB
+	readDB      *sql.DB // optional separate read pool (SplitReadPool: 1 writer + 2 readers); nil uses db
 	writeMu     sync.Mutex
 	rateMu      sync.Mutex
 	rateBuckets map[string]*memRateBucket
+	lastPruneMs int64
 }
 
 func OpenSQLite(dbPath string) (*SQLiteStore, error) {
+	return OpenSQLiteWithConfig(dbPath, DefaultPoolConfig())
+}
+
+func OpenSQLiteWithConfig(dbPath string, cfg PoolConfig) (*SQLiteStore, error) {
+	if cfg.MaxOpenConns <= 0 {
+		cfg.MaxOpenConns = 4
+	}
+	if cfg.MaxIdleConns <= 0 || cfg.MaxIdleConns > cfg.MaxOpenConns {
+		cfg.MaxIdleConns = minInt(2, cfg.MaxOpenConns)
+	}
+	if cfg.CacheSizeKB == 0 {
+		cfg.CacheSizeKB = -4096
+	}
+	syncMode := strings.ToUpper(strings.TrimSpace(cfg.Synchronous))
+	if syncMode != "FULL" && syncMode != "NORMAL" {
+		syncMode = "FULL"
+	}
+	if cfg.JournalSizeLimit <= 0 {
+		cfg.JournalSizeLimit = 16 * 1024 * 1024
+	}
+	if cfg.WALAutoCheckpoint <= 0 {
+		cfg.WALAutoCheckpoint = 1000
+	}
+
 	dsn := dbPath
 	if dbPath != ":memory:" {
 		if err := os.MkdirAll(filepath.Dir(dbPath), 0o750); err != nil {
 			return nil, fmt.Errorf("mkdir db dir: %w", err)
 		}
-		// Apply per-connection PRAGMAs via modernc.org/sqlite DSN so pooled WAL readers share foreign_keys & timeouts.
-		dsn = fmt.Sprintf(
-			"file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-16000)",
-			filepath.ToSlash(dbPath),
-		)
+		dsn = buildSQLiteDSN(dbPath, cfg.CacheSizeKB, syncMode, cfg.JournalSizeLimit, cfg.WALAutoCheckpoint)
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -152,40 +208,108 @@ func OpenSQLite(dbPath string) (*SQLiteStore, error) {
 		for _, p := range []string{
 			"PRAGMA foreign_keys=ON;",
 			"PRAGMA busy_timeout=5000;",
-			"PRAGMA synchronous=NORMAL;",
+			"PRAGMA synchronous=" + syncMode + ";",
 		} {
 			if _, err := db.Exec(p); err != nil {
 				_ = db.Close()
 				return nil, fmt.Errorf("apply %s: %w", p, err)
 			}
+		}
+		return &SQLiteStore{
+			db:          db,
+			rateBuckets: make(map[string]*memRateBucket, 256),
+		}, nil
+	}
+
+	if err := applyFilePragmas(db, syncMode, cfg.CacheSizeKB, cfg.JournalSizeLimit, cfg.WALAutoCheckpoint); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+
+	var readDB *sql.DB
+	if cfg.SplitReadPool {
+		// Strictly 1 writer connection + 2 read connections (-2048 KiB default when requested); zero uncounted writer.
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+		readCache := cfg.CacheSizeKB
+		readDSN := buildSQLiteDSN(dbPath, readCache, syncMode, cfg.JournalSizeLimit, cfg.WALAutoCheckpoint)
+		readDB, err = sql.Open("sqlite", readDSN)
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("open sqlite read pool: %w", err)
+		}
+		readDB.SetMaxOpenConns(2)
+		readDB.SetMaxIdleConns(2)
+		if err := readDB.Ping(); err != nil {
+			_ = readDB.Close()
+			_ = db.Close()
+			return nil, fmt.Errorf("ping sqlite read pool: %w", err)
 		}
 	} else {
-		db.SetMaxOpenConns(8)
-		db.SetMaxIdleConns(4)
-		for _, p := range []string{
-			"PRAGMA journal_mode=WAL;",
-			"PRAGMA synchronous=NORMAL;",
-			"PRAGMA foreign_keys=ON;",
-			"PRAGMA busy_timeout=5000;",
-		} {
-			if _, err := db.Exec(p); err != nil {
-				_ = db.Close()
-				return nil, fmt.Errorf("apply %s: %w", p, err)
-			}
-		}
+		db.SetMaxOpenConns(cfg.MaxOpenConns)
+		db.SetMaxIdleConns(cfg.MaxIdleConns)
 	}
+
 	return &SQLiteStore{
 		db:          db,
+		readDB:      readDB,
 		rateBuckets: make(map[string]*memRateBucket, 256),
 	}, nil
 }
 
+func buildSQLiteDSN(dbPath string, cacheKB int, syncMode string, journalLimit int64, autoCheckpoint int) string {
+	return fmt.Sprintf(
+		"file:%s?_pragma=journal_mode(WAL)&_pragma=synchronous(%s)&_pragma=foreign_keys(ON)&_pragma=busy_timeout(5000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(%d)&_pragma=wal_autocheckpoint(%d)&_pragma=journal_size_limit(%d)",
+		filepath.ToSlash(dbPath), syncMode, cacheKB, autoCheckpoint, journalLimit,
+	)
+}
+
+func applyFilePragmas(db *sql.DB, syncMode string, cacheKB int, journalLimit int64, autoCheckpoint int) error {
+	for _, p := range []string{
+		"PRAGMA journal_mode=WAL;",
+		fmt.Sprintf("PRAGMA synchronous=%s;", syncMode),
+		"PRAGMA foreign_keys=ON;",
+		"PRAGMA busy_timeout=5000;",
+		fmt.Sprintf("PRAGMA cache_size=%d;", cacheKB),
+		fmt.Sprintf("PRAGMA wal_autocheckpoint=%d;", autoCheckpoint),
+		fmt.Sprintf("PRAGMA journal_size_limit=%d;", journalLimit),
+	} {
+		if _, err := db.Exec(p); err != nil {
+			return fmt.Errorf("apply %s: %w", p, err)
+		}
+	}
+	return nil
+}
+
+func (s *SQLiteStore) reader() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
+}
+
 func (s *SQLiteStore) Close() error {
-	return s.db.Close()
+	var err1, err2 error
+	if s.readDB != nil {
+		err1 = s.readDB.Close()
+	}
+	if s.db != nil {
+		err2 = s.db.Close()
+	}
+	if err2 != nil {
+		return err2
+	}
+	return err1
 }
 
 func (s *SQLiteStore) Ping(ctx context.Context) error {
-	return s.db.PingContext(ctx)
+	if err := s.db.PingContext(ctx); err != nil {
+		return err
+	}
+	if s.readDB != nil {
+		return s.readDB.PingContext(ctx)
+	}
+	return nil
 }
 
 func (s *SQLiteStore) ApplyMigrationSQL(ctx context.Context, version int, sqlText string) error {
@@ -215,33 +339,43 @@ func (s *SQLiteStore) ApplyMigrationSQL(ctx context.Context, version int, sqlTex
 	return tx.Commit()
 }
 
+// CheckRateLimit enforces token-bucket rate limits with periodic idle cleanup, a hard bucket cap,
+// preservation of actively throttled keys, and bounded overflow shards for unknown/churn keys.
 func (s *SQLiteStore) CheckRateLimit(_ context.Context, key string, capacity, refillPerSec float64, now time.Time) (bool, error) {
 	nowMs := now.UTC().UnixMilli()
 	s.rateMu.Lock()
 	defer s.rateMu.Unlock()
 
-	if len(s.rateBuckets) > 8192 {
-		cutoff := nowMs - 10*60_000
-		for k, b := range s.rateBuckets {
-			if b.lastMs < cutoff {
-				delete(s.rateBuckets, k)
-			}
-		}
+	// Bound scan frequency to once per ratePruneIntervalMs even at full capacity to avoid O(N) CPU spikes under churn.
+	needPrune := nowMs-s.lastPruneMs >= ratePruneIntervalMs &&
+		(len(s.rateBuckets) > 1024 || len(s.rateBuckets) >= rateMaxBuckets)
+	if needPrune {
+		s.pruneIdleBucketsLocked(nowMs, refillPerSec)
+		s.lastPruneMs = nowMs
 	}
 
 	b, ok := s.rateBuckets[key]
 	if !ok {
-		b = &memRateBucket{tokens: capacity, lastMs: nowMs}
+		if len(s.rateBuckets) >= rateMaxBuckets {
+			// Hard cap reached with active tracked entries: fall back to bounded aggregate shards without evicting active limits.
+			shardKey := overflowBucketKey(key)
+			b, ok = s.rateBuckets[shardKey]
+			if !ok {
+				b = &memRateBucket{tokens: capacity, capacity: capacity, lastMs: nowMs}
+				s.rateBuckets[shardKey] = b
+			} else {
+				refillBucket(b, capacity, refillPerSec, nowMs)
+			}
+			if b.tokens < 1.0 {
+				return false, nil
+			}
+			b.tokens -= 1.0
+			return true, nil
+		}
+		b = &memRateBucket{tokens: capacity, capacity: capacity, lastMs: nowMs}
 		s.rateBuckets[key] = b
 	} else {
-		elapsed := float64(nowMs-b.lastMs) / 1000.0
-		if elapsed > 0 {
-			b.tokens += elapsed * refillPerSec
-			if b.tokens > capacity {
-				b.tokens = capacity
-			}
-		}
-		b.lastMs = nowMs
+		refillBucket(b, capacity, refillPerSec, nowMs)
 	}
 
 	if b.tokens < 1.0 {
@@ -249,6 +383,55 @@ func (s *SQLiteStore) CheckRateLimit(_ context.Context, key string, capacity, re
 	}
 	b.tokens -= 1.0
 	return true, nil
+}
+
+func (s *SQLiteStore) RateBucketCount() int {
+	s.rateMu.Lock()
+	defer s.rateMu.Unlock()
+	return len(s.rateBuckets)
+}
+
+func (s *SQLiteStore) pruneIdleBucketsLocked(nowMs int64, refillPerSec float64) {
+	idleCutoff := nowMs - rateIdleTTLMs
+	throttledCutoff := nowMs - rateThrottledTTLMs
+	for k, b := range s.rateBuckets {
+		if strings.HasPrefix(k, "_overflow:") {
+			if b.lastMs < idleCutoff {
+				delete(s.rateBuckets, k)
+			}
+			continue
+		}
+		if b.lastMs < throttledCutoff {
+			delete(s.rateBuckets, k)
+			continue
+		}
+		if b.lastMs < idleCutoff {
+			elapsed := float64(nowMs-b.lastMs) / 1000.0
+			// Only remove idle buckets that have refilled back to full capacity; never drop active throttles early.
+			if b.tokens+elapsed*refillPerSec >= b.capacity {
+				delete(s.rateBuckets, k)
+			}
+		}
+	}
+}
+
+func refillBucket(b *memRateBucket, capacity, refillPerSec float64, nowMs int64) {
+	b.capacity = capacity
+	elapsed := float64(nowMs-b.lastMs) / 1000.0
+	if elapsed > 0 {
+		b.tokens += elapsed * refillPerSec
+		if b.tokens > capacity {
+			b.tokens = capacity
+		}
+	}
+	b.lastMs = nowMs
+}
+
+func overflowBucketKey(key string) string {
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key))
+	shard := h.Sum32() % rateOverflowShards
+	return fmt.Sprintf("_overflow:%d", shard)
 }
 
 func (s *SQLiteStore) CreateRoute(ctx context.Context, r Route) error {
@@ -286,13 +469,13 @@ func (s *SQLiteStore) CreateRoute(ctx context.Context, r Route) error {
 
 func (s *SQLiteStore) GetRoute(ctx context.Context, routeID string, now time.Time) (Route, error) {
 	var r Route
-	err := s.db.QueryRowContext(ctx, `
+	err := s.reader().QueryRowContext(ctx, `
 		SELECT route_id, owner_pubkey, write_digest, read_digest, push_digest, mode, quota_bytes, used_bytes, created_at_utc, last_active_utc, expires_at_utc
 		FROM routes WHERE route_id = ?`, routeID,
 	).Scan(&r.RouteID, &r.OwnerPubKey, &r.WriteDigest, &r.ReadDigest, &r.PushDigest, &r.Mode, &r.QuotaBytes, &r.UsedBytes, &r.CreatedAtUTC, &r.LastActiveUTC, &r.ExpiresAtUTC)
 	if errors.Is(err, sql.ErrNoRows) {
 		var t string
-		if tErr := s.db.QueryRowContext(ctx, `SELECT route_id FROM revocation_tombstones WHERE route_id = ?`, routeID).Scan(&t); tErr == nil {
+		if tErr := s.reader().QueryRowContext(ctx, `SELECT route_id FROM revocation_tombstones WHERE route_id = ?`, routeID).Scan(&t); tErr == nil {
 			return Route{}, ErrGone
 		}
 		return Route{}, ErrNotFound
@@ -378,7 +561,9 @@ func (s *SQLiteStore) RevokeRoute(ctx context.Context, routeID string, now time.
 	}
 	_ = rows.Close()
 
-	_, _ = tx.ExecContext(ctx, `DELETE FROM routes WHERE route_id = ?`, routeID)
+	if _, err := tx.ExecContext(ctx, `DELETE FROM routes WHERE route_id = ?`, routeID); err != nil {
+		return nil, err
+	}
 	_, err = tx.ExecContext(ctx, `
 		INSERT OR REPLACE INTO revocation_tombstones(route_id, revoked_at_utc, expires_at_utc) VALUES(?, ?, ?)`,
 		routeID, now.UTC().Format(time.RFC3339Nano), now.UTC().Add(tombstoneTTL).Format(time.RFC3339Nano),
@@ -431,14 +616,7 @@ func (s *SQLiteStore) RedeemInvite(ctx context.Context, inviteID string, secretD
 	if inv.Status != "pending" {
 		return Invitation{}, ErrConflict
 	}
-	if len(secretDigest) != len(inv.InviteSecretDigest) {
-		return Invitation{}, ErrUnauthorized
-	}
-	var diff byte
-	for i := range secretDigest {
-		diff |= secretDigest[i] ^ inv.InviteSecretDigest[i]
-	}
-	if diff != 0 {
+	if !constantTimeEqualBytes(secretDigest, inv.InviteSecretDigest) {
 		return Invitation{}, ErrUnauthorized
 	}
 
@@ -519,7 +697,8 @@ func (s *SQLiteStore) ConfirmInvite(ctx context.Context, inviteID, actorRouteID 
 	return inv, tx.Commit()
 }
 
-// EnqueueEnvelope atomically inserts ciphertext envelope with idempotent deduplication on (route_id, delivery_id).
+// EnqueueEnvelope atomically inserts ciphertext envelope with durable idempotent deduplication on (route_id, delivery_id),
+// surviving even after an earlier delivery is acknowledged and deleted from the pending queue.
 func (s *SQLiteStore) EnqueueEnvelope(ctx context.Context, env Envelope, now time.Time, inactivityTTL time.Duration) (Envelope, bool, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -540,19 +719,42 @@ func (s *SQLiteStore) EnqueueEnvelope(ctx context.Context, env Envelope, now tim
 		env.RouteID, env.DeliveryID,
 	).Scan(&existing.Seq, &existing.PayloadSHA256, &existing.CreatedAtUTC, &existing.ExpiresAtUTC)
 	if err == nil {
-		if len(existing.PayloadSHA256) != len(env.PayloadSHA256) {
+		if !constantTimeEqualBytes(existing.PayloadSHA256, env.PayloadSHA256) {
 			return Envelope{}, false, ErrPayloadMismatch
-		}
-		for i := range existing.PayloadSHA256 {
-			if existing.PayloadSHA256[i] != env.PayloadSHA256[i] {
-				return Envelope{}, false, ErrPayloadMismatch
-			}
 		}
 		existing.RouteID = env.RouteID
 		existing.DeliveryID = env.DeliveryID
 		return existing, true, tx.Commit()
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
+		return Envelope{}, false, err
+	}
+
+	// Also check post-ACK deduplication ledger so retries after ACK remain idempotent.
+	var dedupSeq int64
+	var dedupSHA []byte
+	var dedupExp string
+	err = tx.QueryRowContext(ctx, `
+		SELECT seq, payload_sha256, expires_at_utc
+		FROM delivery_dedup WHERE route_id = ? AND delivery_id = ?`,
+		env.RouteID, env.DeliveryID,
+	).Scan(&dedupSeq, &dedupSHA, &dedupExp)
+	if err == nil {
+		expTime, parseErr := time.Parse(time.RFC3339Nano, dedupExp)
+		if parseErr == nil && now.Before(expTime) {
+			if !constantTimeEqualBytes(dedupSHA, env.PayloadSHA256) {
+				return Envelope{}, false, ErrPayloadMismatch
+			}
+			return Envelope{
+				Seq:           dedupSeq,
+				RouteID:       env.RouteID,
+				DeliveryID:    env.DeliveryID,
+				PayloadSHA256: env.PayloadSHA256,
+				CreatedAtUTC:  now.UTC().Format(time.RFC3339Nano),
+				ExpiresAtUTC:  dedupExp,
+			}, true, tx.Commit()
+		}
+	} else if !errors.Is(err, sql.ErrNoRows) && !isMissingTableErr(err) {
 		return Envelope{}, false, err
 	}
 
@@ -578,6 +780,15 @@ func (s *SQLiteStore) EnqueueEnvelope(ctx context.Context, env Envelope, now tim
 	}
 	env.Seq = seq
 
+	dedupExpStr := env.ExpiresAtUTC
+	if _, err := tx.ExecContext(ctx, `
+		INSERT OR REPLACE INTO delivery_dedup(route_id, delivery_id, seq, payload_sha256, expires_at_utc)
+		VALUES(?, ?, ?, ?, ?)`,
+		env.RouteID, env.DeliveryID, env.Seq, env.PayloadSHA256, dedupExpStr,
+	); err != nil && !isMissingTableErr(err) {
+		return Envelope{}, false, err
+	}
+
 	nowStr := now.UTC().Format(time.RFC3339Nano)
 	expStr := now.UTC().Add(inactivityTTL).Format(time.RFC3339Nano)
 	_, err = tx.ExecContext(ctx, `
@@ -591,33 +802,80 @@ func (s *SQLiteStore) EnqueueEnvelope(ctx context.Context, env Envelope, now tim
 }
 
 func (s *SQLiteStore) ListPendingEnvelopes(ctx context.Context, routeID string, afterSeq int64, now time.Time, limit int) ([]Envelope, error) {
+	items, _, err := s.ListPendingEnvelopesBounded(ctx, routeID, afterSeq, now, limit, 8*1024*1024)
+	return items, err
+}
+
+// ListPendingEnvelopesBounded returns pending envelopes > afterSeq bounded by both row count and cumulative payload bytes.
+// When hasMore is true, callers should update their cursor to the last item's Seq and fetch another page.
+func (s *SQLiteStore) ListPendingEnvelopesBounded(
+	ctx context.Context,
+	routeID string,
+	afterSeq int64,
+	now time.Time,
+	maxRows int,
+	maxBytes int64,
+) ([]Envelope, bool, error) {
+	if maxRows <= 0 {
+		maxRows = 100
+	}
+	if maxBytes <= 0 {
+		maxBytes = 512 * 1024
+	}
 	nowStr := now.UTC().Format(time.RFC3339Nano)
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.reader().QueryContext(ctx, `
 		SELECT seq, route_id, delivery_id, payload_ciphertext, payload_sha256, created_at_utc, expires_at_utc
 		FROM envelopes
 		WHERE route_id = ? AND seq > ? AND expires_at_utc > ?
 		ORDER BY seq ASC
-		LIMIT ?`, routeID, afterSeq, nowStr, limit)
+		LIMIT ?`, routeID, afterSeq, nowStr, maxRows+1)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer func() { _ = rows.Close() }()
 
 	var out []Envelope
+	var totalBytes int64
+	hasMore := false
 	for rows.Next() {
 		var e Envelope
 		if err := rows.Scan(&e.Seq, &e.RouteID, &e.DeliveryID, &e.PayloadCiphertext, &e.PayloadSHA256, &e.CreatedAtUTC, &e.ExpiresAtUTC); err != nil {
-			return nil, err
+			return nil, false, err
 		}
+		if len(out) >= maxRows || (len(out) > 0 && totalBytes+int64(len(e.PayloadCiphertext)) > maxBytes) {
+			hasMore = true
+			break
+		}
+		totalBytes += int64(len(e.PayloadCiphertext))
 		out = append(out, e)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	return out, hasMore, nil
 }
 
 func (s *SQLiteStore) AckEnvelopes(ctx context.Context, routeID string, deliveryIDs []string) (int64, error) {
 	if len(deliveryIDs) == 0 {
 		return 0, nil
 	}
+
+	seen := make(map[string]struct{}, len(deliveryIDs))
+	unique := make([]string, 0, len(deliveryIDs))
+	for _, id := range deliveryIDs {
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	if len(unique) == 0 {
+		return 0, nil
+	}
+
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 
@@ -629,25 +887,45 @@ func (s *SQLiteStore) AckEnvelopes(ctx context.Context, routeID string, delivery
 
 	var totalDeleted int64
 	var reclaimedBytes int64
-	for _, did := range deliveryIDs {
-		var byteLen int64
-		err := tx.QueryRowContext(ctx, `SELECT length(payload_ciphertext) FROM envelopes WHERE route_id = ? AND delivery_id = ?`, routeID, did).Scan(&byteLen)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
+	for start := 0; start < len(unique); start += ackBatchSize {
+		end := start + ackBatchSize
+		if end > len(unique) {
+			end = len(unique)
 		}
-		if err != nil {
+		batch := unique[start:end]
+		placeholders := strings.Repeat("?,", len(batch)-1) + "?"
+		args := make([]any, 0, len(batch)+1)
+		args = append(args, routeID)
+		for _, id := range batch {
+			args = append(args, id)
+		}
+
+		var batchBytes int64
+		sumSQL := fmt.Sprintf(
+			`SELECT COALESCE(SUM(length(payload_ciphertext)), 0) FROM envelopes WHERE route_id = ? AND delivery_id IN (%s)`,
+			placeholders,
+		)
+		if err := tx.QueryRowContext(ctx, sumSQL, args...).Scan(&batchBytes); err != nil {
 			return 0, err
 		}
-		res, err := tx.ExecContext(ctx, `DELETE FROM envelopes WHERE route_id = ? AND delivery_id = ?`, routeID, did)
+
+		delSQL := fmt.Sprintf(
+			`DELETE FROM envelopes WHERE route_id = ? AND delivery_id IN (%s)`,
+			placeholders,
+		)
+		res, err := tx.ExecContext(ctx, delSQL, args...)
 		if err != nil {
 			return 0, err
 		}
 		n, _ := res.RowsAffected()
 		totalDeleted += n
-		reclaimedBytes += byteLen
+		reclaimedBytes += batchBytes
 	}
+
 	if reclaimedBytes > 0 {
-		_, _ = tx.ExecContext(ctx, `UPDATE routes SET used_bytes = MAX(0, used_bytes - ?) WHERE route_id = ?`, reclaimedBytes, routeID)
+		if _, err := tx.ExecContext(ctx, `UPDATE routes SET used_bytes = MAX(0, used_bytes - ?) WHERE route_id = ?`, reclaimedBytes, routeID); err != nil {
+			return 0, err
+		}
 	}
 	return totalDeleted, tx.Commit()
 }
@@ -655,18 +933,39 @@ func (s *SQLiteStore) AckEnvelopes(ctx context.Context, routeID string, delivery
 func (s *SQLiteStore) CreateBlobLease(ctx context.Context, b BlobLease) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.db.ExecContext(ctx, `
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var quotaBytes, usedBytes int64
+	if err := tx.QueryRowContext(ctx, `SELECT quota_bytes, used_bytes FROM routes WHERE route_id = ?`, b.RouteID).Scan(&quotaBytes, &usedBytes); err != nil {
+		return ErrNotFound
+	}
+	if usedBytes+b.ReservedBytes > quotaBytes {
+		return ErrQuotaExceeded
+	}
+
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO blob_leases(blob_id, route_id, upload_digest, download_digest, delete_digest, reserved_bytes, uploaded_bytes, sha256_expected, storage_rel_path, finalized, created_at_utc, expires_at_utc)
 		VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?)`,
 		b.BlobID, b.RouteID, b.UploadDigest, b.DownloadDigest, b.DeleteDigest, b.ReservedBytes, b.SHA256Expected, b.StorageRelPath, b.CreatedAtUTC, b.ExpiresAtUTC,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE routes SET used_bytes = used_bytes + ? WHERE route_id = ?`, b.ReservedBytes, b.RouteID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *SQLiteStore) GetBlobLease(ctx context.Context, blobID string, now time.Time) (BlobLease, error) {
 	var b BlobLease
 	var fin int
-	err := s.db.QueryRowContext(ctx, `
+	err := s.reader().QueryRowContext(ctx, `
 		SELECT blob_id, route_id, upload_digest, download_digest, delete_digest, reserved_bytes, uploaded_bytes, sha256_expected, storage_rel_path, finalized, created_at_utc, expires_at_utc
 		FROM blob_leases WHERE blob_id = ?`, blobID,
 	).Scan(&b.BlobID, &b.RouteID, &b.UploadDigest, &b.DownloadDigest, &b.DeleteDigest, &b.ReservedBytes, &b.UploadedBytes, &b.SHA256Expected, &b.StorageRelPath, &fin, &b.CreatedAtUTC, &b.ExpiresAtUTC)
@@ -722,16 +1021,36 @@ func (s *SQLiteStore) FinalizeBlobLease(ctx context.Context, blobID string) erro
 func (s *SQLiteStore) DeleteBlobLease(ctx context.Context, blobID string) (string, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	var relPath string
-	err := s.db.QueryRowContext(ctx, `SELECT storage_rel_path FROM blob_leases WHERE blob_id = ?`, blobID).Scan(&relPath)
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var relPath, routeID string
+	var reservedBytes int64
+	err = tx.QueryRowContext(ctx, `SELECT storage_rel_path, route_id, reserved_bytes FROM blob_leases WHERE blob_id = ?`, blobID).
+		Scan(&relPath, &routeID, &reservedBytes)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}
 	if err != nil {
 		return "", err
 	}
-	_, err = s.db.ExecContext(ctx, `DELETE FROM blob_leases WHERE blob_id = ?`, blobID)
-	return relPath, err
+	res, err := tx.ExecContext(ctx, `DELETE FROM blob_leases WHERE blob_id = ?`, blobID)
+	if err != nil {
+		return "", err
+	}
+	if n, _ := res.RowsAffected(); n == 1 && reservedBytes > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE routes SET used_bytes = MAX(0, used_bytes - ?) WHERE route_id = ?`, reservedBytes, routeID); err != nil {
+			return "", err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", err
+	}
+	return relPath, nil
 }
 
 func (s *SQLiteStore) UpsertPushMapping(ctx context.Context, p PushMapping) error {
@@ -755,7 +1074,7 @@ func (s *SQLiteStore) DeletePushMapping(ctx context.Context, routeID string) err
 func (s *SQLiteStore) GetPushMapping(ctx context.Context, routeID string) (PushMapping, error) {
 	var p PushMapping
 	var enabled int
-	err := s.db.QueryRowContext(ctx, `
+	err := s.reader().QueryRowContext(ctx, `
 		SELECT route_id, platform, token_opaque, push_enabled, updated_at_utc, expires_at_utc
 		FROM push_mappings WHERE route_id = ?`, routeID,
 	).Scan(&p.RouteID, &p.Platform, &p.TokenOpaque, &enabled, &p.UpdatedAt, &p.ExpiresAt)
@@ -794,7 +1113,7 @@ func (s *SQLiteStore) CreateReport(ctx context.Context, rc ReportCase) error {
 
 func (s *SQLiteStore) GetReport(ctx context.Context, reportID string) (ReportCase, error) {
 	var rc ReportCase
-	err := s.db.QueryRowContext(ctx, `
+	err := s.reader().QueryRowContext(ctx, `
 		SELECT report_id, route_id, status_digest, reason, evidence_json, status, created_at_utc, delete_after_utc
 		FROM report_cases WHERE report_id = ?`, reportID,
 	).Scan(&rc.ReportID, &rc.RouteID, &rc.StatusDigest, &rc.Reason, &rc.EvidenceJSON, &rc.Status, &rc.CreatedAtUTC, &rc.DeleteAfterUTC)
@@ -805,7 +1124,7 @@ func (s *SQLiteStore) GetReport(ctx context.Context, reportID string) (ReportCas
 }
 
 func (s *SQLiteStore) ListReportsForAdmin(ctx context.Context) ([]ReportCase, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.reader().QueryContext(ctx, `
 		SELECT report_id, route_id, status_digest, reason, evidence_json, status, created_at_utc, delete_after_utc
 		FROM report_cases ORDER BY created_at_utc DESC LIMIT 100`)
 	if err != nil {
@@ -849,8 +1168,8 @@ func (s *SQLiteStore) UpdateReportDecision(ctx context.Context, reportID, actor,
 	return tx.Commit()
 }
 
-// SweepExpired removes expired envelopes, challenges, invitations, blobs, inactive routes, and old tombstones.
-// Returns storage relative paths for deleted blob files so the blob store can unlink them outside the transaction.
+// SweepExpired removes expired envelopes, dedup markers, challenges, invitations, blobs, inactive routes, and tombstones,
+// accurately releasing routes.used_bytes once for each deleted expired envelope and blob lease inside the transaction.
 func (s *SQLiteStore) SweepExpired(ctx context.Context, now time.Time) ([]string, error) {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
@@ -862,28 +1181,69 @@ func (s *SQLiteStore) SweepExpired(ctx context.Context, now time.Time) ([]string
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	reclaimByRoute := make(map[string]int64)
+
+	envRows, err := tx.QueryContext(ctx, `
+		SELECT route_id, COALESCE(SUM(length(payload_ciphertext)), 0)
+		FROM envelopes WHERE expires_at_utc <= ? GROUP BY route_id`, nowStr)
+	if err != nil {
+		return nil, err
+	}
+	for envRows.Next() {
+		var rid string
+		var sz int64
+		if scanErr := envRows.Scan(&rid, &sz); scanErr == nil && sz > 0 {
+			reclaimByRoute[rid] += sz
+		}
+	}
+	_ = envRows.Close()
+
 	var expiredBlobPaths []string
-	rows, err := tx.QueryContext(ctx, `SELECT storage_rel_path FROM blob_leases WHERE expires_at_utc <= ?`, nowStr)
-	if err == nil {
-		for rows.Next() {
-			var p string
-			if scanErr := rows.Scan(&p); scanErr == nil {
-				expiredBlobPaths = append(expiredBlobPaths, p)
+	blobRows, err := tx.QueryContext(ctx, `SELECT storage_rel_path, route_id, reserved_bytes FROM blob_leases WHERE expires_at_utc <= ?`, nowStr)
+	if err != nil {
+		return nil, err
+	}
+	for blobRows.Next() {
+		var p, rid string
+		var reserved int64
+		if scanErr := blobRows.Scan(&p, &rid, &reserved); scanErr == nil {
+			expiredBlobPaths = append(expiredBlobPaths, p)
+			if reserved > 0 {
+				reclaimByRoute[rid] += reserved
 			}
 		}
-		_ = rows.Close()
+	}
+	_ = blobRows.Close()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM envelopes WHERE expires_at_utc <= ?`, nowStr); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM delivery_dedup WHERE expires_at_utc <= ?`, nowStr); err != nil && !isMissingTableErr(err) {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM blob_leases WHERE expires_at_utc <= ?`, nowStr); err != nil {
+		return nil, err
+	}
+	for rid, bytesToReclaim := range reclaimByRoute {
+		if _, err := tx.ExecContext(ctx, `UPDATE routes SET used_bytes = MAX(0, used_bytes - ?) WHERE route_id = ?`, bytesToReclaim, rid); err != nil {
+			return nil, err
+		}
 	}
 
-	_, _ = tx.ExecContext(ctx, `DELETE FROM envelopes WHERE expires_at_utc <= ?`, nowStr)
-	_, _ = tx.ExecContext(ctx, `DELETE FROM challenges WHERE expires_at_utc <= ?`, nowStr)
-	_, _ = tx.ExecContext(ctx, `DELETE FROM invitations WHERE expires_at_utc <= ?`, nowStr)
-	_, _ = tx.ExecContext(ctx, `DELETE FROM blob_leases WHERE expires_at_utc <= ?`, nowStr)
-	_, _ = tx.ExecContext(ctx, `DELETE FROM push_mappings WHERE expires_at_utc <= ?`, nowStr)
-	_, _ = tx.ExecContext(ctx, `DELETE FROM routes WHERE expires_at_utc <= ?`, nowStr)
-	_, _ = tx.ExecContext(ctx, `DELETE FROM report_cases WHERE delete_after_utc <= ?`, nowStr)
-	_, _ = tx.ExecContext(ctx, `DELETE FROM revocation_tombstones WHERE expires_at_utc <= ?`, nowStr)
-	_, _ = tx.ExecContext(ctx, `DELETE FROM calls WHERE expires_at_utc <= ?`, nowStr)
-	_, _ = tx.ExecContext(ctx, `DELETE FROM attestation_challenges WHERE expires_at_utc <= ?`, nowStr)
+	for _, stmt := range []string{
+		`DELETE FROM challenges WHERE expires_at_utc <= ?`,
+		`DELETE FROM invitations WHERE expires_at_utc <= ?`,
+		`DELETE FROM push_mappings WHERE expires_at_utc <= ?`,
+		`DELETE FROM routes WHERE expires_at_utc <= ?`,
+		`DELETE FROM report_cases WHERE delete_after_utc <= ?`,
+		`DELETE FROM revocation_tombstones WHERE expires_at_utc <= ?`,
+		`DELETE FROM calls WHERE expires_at_utc <= ?`,
+		`DELETE FROM attestation_challenges WHERE expires_at_utc <= ?`,
+	} {
+		if _, err := tx.ExecContext(ctx, stmt, nowStr); err != nil {
+			return nil, err
+		}
+	}
 
 	return expiredBlobPaths, tx.Commit()
 }
@@ -997,7 +1357,7 @@ func (s *SQLiteStore) EndCall(ctx context.Context, callID, actorRouteID string) 
 
 func (s *SQLiteStore) VerifyAcceptedCallParticipant(ctx context.Context, callID, routeID string, now time.Time) (CallSession, error) {
 	var cs CallSession
-	err := s.db.QueryRowContext(ctx, `
+	err := s.reader().QueryRowContext(ctx, `
 		SELECT call_id, caller_route_id, callee_route_id, status, created_at_utc, expires_at_utc
 		FROM calls WHERE call_id = ?`, callID,
 	).Scan(&cs.CallID, &cs.CallerRouteID, &cs.CalleeRouteID, &cs.Status, &cs.CreatedAtUTC, &cs.ExpiresAtUTC)
@@ -1017,9 +1377,8 @@ func (s *SQLiteStore) VerifyAcceptedCallParticipant(ctx context.Context, callID,
 	if cs.CallerRouteID != routeID && cs.CalleeRouteID != routeID {
 		return CallSession{}, ErrUnauthorized
 	}
-	// Neither route may be revoked
 	var tombCount int
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM revocation_tombstones WHERE route_id IN (?, ?)`, cs.CallerRouteID, cs.CalleeRouteID).Scan(&tombCount)
+	_ = s.reader().QueryRowContext(ctx, `SELECT COUNT(*) FROM revocation_tombstones WHERE route_id IN (?, ?)`, cs.CallerRouteID, cs.CalleeRouteID).Scan(&tombCount)
 	if tombCount > 0 {
 		return CallSession{}, ErrGone
 	}
@@ -1028,13 +1387,14 @@ func (s *SQLiteStore) VerifyAcceptedCallParticipant(ctx context.Context, callID,
 
 func (s *SQLiteStore) AggregateStats(ctx context.Context, now time.Time) (AggregateStats, error) {
 	var st AggregateStats
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(length(payload_ciphertext)), 0) FROM envelopes`).Scan(&st.QueueDepth, &st.QueuedBytes)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM routes`).Scan(&st.ActiveRoutes)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM blob_leases`).Scan(&st.PendingBlobs)
-	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM report_cases WHERE status IN ('open','reviewing')`).Scan(&st.OpenReports)
+	rdb := s.reader()
+	_ = rdb.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(length(payload_ciphertext)), 0) FROM envelopes`).Scan(&st.QueueDepth, &st.QueuedBytes)
+	_ = rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM routes`).Scan(&st.ActiveRoutes)
+	_ = rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM blob_leases`).Scan(&st.PendingBlobs)
+	_ = rdb.QueryRowContext(ctx, `SELECT COUNT(*) FROM report_cases WHERE status IN ('open','reviewing')`).Scan(&st.OpenReports)
 
 	var oldestStr sql.NullString
-	_ = s.db.QueryRowContext(ctx, `SELECT MIN(expires_at_utc) FROM envelopes WHERE expires_at_utc <= ?`, now.UTC().Format(time.RFC3339Nano)).Scan(&oldestStr)
+	_ = rdb.QueryRowContext(ctx, `SELECT MIN(expires_at_utc) FROM envelopes WHERE expires_at_utc <= ?`, now.UTC().Format(time.RFC3339Nano)).Scan(&oldestStr)
 	if oldestStr.Valid {
 		if t, err := time.Parse(time.RFC3339Nano, oldestStr.String); err == nil {
 			lag := int64(now.UTC().Sub(t).Seconds())
@@ -1046,9 +1406,68 @@ func (s *SQLiteStore) AggregateStats(ctx context.Context, now time.Time) (Aggreg
 	return st, nil
 }
 
+// ExplainPendingQueryPlan inspects SQLite's query plan for paginated catch-up queries.
+func (s *SQLiteStore) ExplainPendingQueryPlan(ctx context.Context) (string, error) {
+	rows, err := s.reader().QueryContext(ctx, `
+		EXPLAIN QUERY PLAN
+		SELECT seq, route_id, delivery_id, payload_ciphertext, payload_sha256, created_at_utc, expires_at_utc
+		FROM envelopes
+		WHERE route_id = 'r1' AND seq > 0 AND expires_at_utc > '2026-01-01T00:00:00Z'
+		ORDER BY seq ASC
+		LIMIT 101`)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = rows.Close() }()
+	var details []string
+	for rows.Next() {
+		var id, parent, notused int
+		var detail string
+		if err := rows.Scan(&id, &parent, &notused, &detail); err != nil {
+			return "", err
+		}
+		details = append(details, detail)
+	}
+	return strings.Join(details, "; "), rows.Err()
+}
+
+// WALCheckpoint runs PRAGMA wal_checkpoint with the requested mode (PASSIVE, TRUNCATE) for verification/benchmarks.
+func (s *SQLiteStore) WALCheckpoint(ctx context.Context, mode string) (busy, logFrames, checkpointed int, err error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	m := "PASSIVE"
+	if strings.EqualFold(mode, "TRUNCATE") {
+		m = "TRUNCATE"
+	}
+	err = s.db.QueryRowContext(ctx, "PRAGMA wal_checkpoint("+m+");").Scan(&busy, &logFrames, &checkpointed)
+	return
+}
+
+func constantTimeEqualBytes(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	var diff byte
+	for i := range a {
+		diff |= a[i] ^ b[i]
+	}
+	return diff == 0
+}
+
+func isMissingTableErr(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "no such table")
+}
+
 func boolToInt(b bool) int {
 	if b {
 		return 1
 	}
 	return 0
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }

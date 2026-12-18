@@ -13,3 +13,9 @@ var CallsAndAttestationUpSQL string
 
 //go:embed 002_calls_and_attestation.down.sql
 var CallsAndAttestationDownSQL string
+
+//go:embed 003_delivery_dedup.up.sql
+var DeliveryDedupUpSQL string
+
+//go:embed 003_delivery_dedup.down.sql
+var DeliveryDedupDownSQL string

@@ -1,0 +1,231 @@
+import React, { useState } from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Button } from '../components/Button';
+import { Banner } from '../components/Banner';
+import { ScreenShell } from '../components/ScreenShell';
+import { SeyruMark } from '../components/SeyruMark';
+import { en } from '../i18n/en';
+import { tokens } from '../theme/tokens';
+import type { GuardSnapshot, NativeErrorPayload } from '../native/types';
+
+interface LockScreenProps {
+  guard: GuardSnapshot;
+  error: NativeErrorPayload | null;
+  onUnlock: () => void;
+  onOpenSettingsWithBiometric: () => void;
+  onEraseIdentity: () => void;
+  onDismissError: () => void;
+}
+
+/**
+ * Lock screen renders ONLY generic status, unlock, recovery help, settings escape hatch,
+ * and separate destructive reset confirmation. Never renders contact names, counts, or previews (P02).
+ */
+export function LockScreen({
+  guard,
+  error,
+  onUnlock,
+  onOpenSettingsWithBiometric,
+  onEraseIdentity,
+  onDismissError,
+}: LockScreenProps): React.JSX.Element {
+  const [showRecoveryHelp, setShowRecoveryHelp] = useState(false);
+  const [confirmErase, setConfirmErase] = useState(false);
+
+  const statusLabel =
+    guard.state === 'CHECKING'
+      ? en.lock.statusChecking
+      : guard.state === 'AUTH_PENDING'
+        ? en.lock.statusAuthPending
+        : en.lock.statusLocked;
+
+  const heading =
+    guard.state === 'CHECKING' ? en.lock.headingChecking : en.lock.headingLocked;
+
+  const body =
+    guard.state === 'CHECKING'
+      ? en.lock.bodyChecking
+      : guard.mode === 'standard'
+        ? en.lock.bodyStandardLocked
+        : en.lock.bodyLocked;
+
+  return (
+    <ScreenShell
+      rightAction={
+        <Text style={styles.statusText} allowFontScaling maxFontSizeMultiplier={1.8}>
+          {statusLabel}
+        </Text>
+      }
+    >
+      <ScrollView
+        contentContainerStyle={styles.container}
+        showsVerticalScrollIndicator={false}
+      >
+        {error ? (
+          <Banner message={error.message} tone="danger" onDismiss={onDismissError} />
+        ) : null}
+
+        <View style={styles.center}>
+          <View style={styles.orb}>
+            <SeyruMark size={64} />
+          </View>
+          <Text
+            accessibilityRole="header"
+            style={styles.heading}
+            allowFontScaling
+            maxFontSizeMultiplier={2.2}
+          >
+            {heading}
+          </Text>
+          <Text style={styles.body} allowFontScaling maxFontSizeMultiplier={2.0}>
+            {body}
+          </Text>
+        </View>
+
+        <View style={styles.actions}>
+          <Button
+            testID="lock-unlock-btn"
+            variant="primary"
+            disabled={guard.state === 'AUTH_PENDING'}
+            title={en.lock.unlockButton}
+            onPress={onUnlock}
+          />
+
+          <Button
+            testID="lock-settings-btn"
+            variant="secondary"
+            title={en.lock.openPrivacySettings}
+            onPress={onOpenSettingsWithBiometric}
+          />
+
+          <Button
+            variant="ghost"
+            title={en.lock.recoveryHelp}
+            onPress={() => setShowRecoveryHelp((v) => !v)}
+          />
+
+          {showRecoveryHelp ? (
+            <View style={styles.infoCard}>
+              <Text style={styles.infoText} allowFontScaling maxFontSizeMultiplier={2.0}>
+                {en.lock.recoveryHelpBody}
+              </Text>
+            </View>
+          ) : null}
+
+          {!confirmErase ? (
+            <Button
+              testID="lock-erase-start"
+              variant="ghost"
+              title={en.lock.resetIdentity}
+              onPress={() => setConfirmErase(true)}
+            />
+          ) : (
+            <View style={styles.confirmBox}>
+              <Text style={styles.confirmTitle} allowFontScaling maxFontSizeMultiplier={2.0}>
+                {en.lock.resetConfirmTitle}
+              </Text>
+              <Text style={styles.confirmBody} allowFontScaling maxFontSizeMultiplier={2.0}>
+                {en.lock.resetConfirmBody}
+              </Text>
+              <View style={styles.confirmRow}>
+                <Button
+                  variant="secondary"
+                  title={en.lock.cancel}
+                  onPress={() => setConfirmErase(false)}
+                  style={styles.flexBtn}
+                />
+                <Button
+                  testID="lock-erase-confirm"
+                  variant="danger"
+                  title={en.lock.resetConfirmCta}
+                  onPress={onEraseIdentity}
+                  style={styles.flexBtn}
+                />
+              </View>
+            </View>
+          )}
+        </View>
+      </ScrollView>
+    </ScreenShell>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flexGrow: 1,
+    justifyContent: 'space-between',
+    gap: tokens.space.xl,
+    paddingVertical: tokens.space.xl,
+  },
+  statusText: {
+    color: tokens.colors.muted,
+    fontSize: tokens.type.small,
+    fontWeight: '600',
+  },
+  center: {
+    alignItems: 'center',
+    gap: tokens.space.base,
+    paddingTop: tokens.space.lg,
+  },
+  orb: {
+    width: 140,
+    height: 140,
+    borderRadius: 70,
+    backgroundColor: tokens.colors.mintSubtle,
+    borderWidth: 1,
+    borderColor: tokens.colors.mintBorder,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heading: {
+    color: tokens.colors.text,
+    fontSize: tokens.type.hero,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  body: {
+    color: tokens.colors.muted,
+    fontSize: tokens.type.body,
+    lineHeight: 23,
+    textAlign: 'center',
+    maxWidth: 320,
+  },
+  actions: {
+    gap: tokens.space.md,
+  },
+  infoCard: {
+    backgroundColor: tokens.colors.surface,
+    borderRadius: tokens.radius.panel,
+    padding: tokens.space.base,
+  },
+  infoText: {
+    color: tokens.colors.muted,
+    fontSize: tokens.type.small,
+    lineHeight: 20,
+  },
+  confirmBox: {
+    backgroundColor: tokens.colors.surface,
+    borderRadius: tokens.radius.panel,
+    borderWidth: 1,
+    borderColor: tokens.colors.danger,
+    padding: tokens.space.base,
+    gap: tokens.space.md,
+  },
+  confirmTitle: {
+    color: tokens.colors.danger,
+    fontSize: tokens.type.body,
+    fontWeight: '700',
+  },
+  confirmBody: {
+    color: tokens.colors.muted,
+    fontSize: tokens.type.small,
+    lineHeight: 19,
+  },
+  confirmRow: {
+    flexDirection: 'row',
+    gap: tokens.space.sm,
+  },
+  flexBtn: {
+    flex: 1,
+  },
+});

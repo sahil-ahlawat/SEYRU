@@ -1,0 +1,21 @@
+platform :ios, '16.0'
+require_relative '../node_modules/react-native/scripts/react_native_pods'
+
+prepare_react_native_project!
+
+target 'Seyru' do
+  config = use_native_modules!
+
+  use_react_native!(
+    :path => config[:reactNativePath],
+    :hermes_enabled => true,
+    :app_path => "#{Pod::Config.instance.installation_root}/.."
+  )
+
+  # Audited Signal protocol library (AGPL-3.0; see docs/adr/ADR-0002-cryptographic-protocol.md)
+  pod 'LibSignalClient', '0.58.2'
+
+  target 'SeyruTests' do
+    inherit! :complete
+  end
+end

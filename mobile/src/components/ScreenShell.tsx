@@ -1,0 +1,182 @@
+import React from 'react';
+import {
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  StatusBar,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { tokens } from '../theme/tokens';
+import { SeyruMark } from './SeyruMark';
+import { en } from '../i18n/en';
+
+interface ScreenShellProps {
+  title?: string | undefined;
+  subtitle?: string | undefined;
+  showMark?: boolean | undefined;
+  onBack?: (() => void) | undefined;
+  backLabel?: string | undefined;
+  rightAction?: React.ReactNode | undefined;
+  onLockNow?: (() => void) | undefined;
+  children: React.ReactNode;
+}
+
+export function ScreenShell({
+  title,
+  subtitle,
+  showMark = false,
+  onBack,
+  backLabel = en.onboarding.backAction,
+  rightAction,
+  onLockNow,
+  children,
+}: ScreenShellProps): React.JSX.Element {
+  return (
+    <SafeAreaView style={styles.safe} edges={['top', 'right', 'bottom', 'left']}>
+      <StatusBar barStyle="light-content" backgroundColor={tokens.colors.ink} />
+      <KeyboardAvoidingView
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        style={styles.root}
+      >
+        <View style={styles.topBar}>
+          <View style={styles.leftRow}>
+            {onBack ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={backLabel}
+                onPress={onBack}
+                style={styles.navTouch}
+              >
+                <Text style={styles.backText} allowFontScaling maxFontSizeMultiplier={2.0}>
+                  {'‹ '}
+                  {backLabel}
+                </Text>
+              </Pressable>
+            ) : showMark ? (
+              <View style={styles.brandRow}>
+                <SeyruMark size={24} />
+                <Text style={styles.brandName} allowFontScaling={false}>
+                  {en.brand.name}
+                </Text>
+              </View>
+            ) : (
+              <Text style={styles.brandName} allowFontScaling={false}>
+                {en.brand.name}
+              </Text>
+            )}
+          </View>
+          <View style={styles.rightRow}>
+            {rightAction}
+            {onLockNow ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={en.lock.lockNow}
+                onPress={onLockNow}
+                style={styles.navTouch}
+              >
+                <Text style={styles.lockLink} allowFontScaling maxFontSizeMultiplier={1.8}>
+                  {en.lock.lockNow}
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+        </View>
+
+        {title ? (
+          <View style={styles.titleBlock}>
+            <Text
+              accessibilityRole="header"
+              style={styles.title}
+              allowFontScaling
+              maxFontSizeMultiplier={2.2}
+            >
+              {title}
+            </Text>
+            {subtitle ? (
+              <Text style={styles.subtitle} allowFontScaling maxFontSizeMultiplier={2.0}>
+                {subtitle}
+              </Text>
+            ) : null}
+          </View>
+        ) : null}
+
+        <View style={styles.body}>{children}</View>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
+  );
+}
+
+const styles = StyleSheet.create({
+  safe: {
+    flex: 1,
+    backgroundColor: tokens.colors.ink,
+  },
+  root: {
+    flex: 1,
+    paddingHorizontal: tokens.space.lg,
+    paddingBottom: tokens.space.base,
+    gap: tokens.space.md,
+  },
+  topBar: {
+    minHeight: tokens.touchMin,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: tokens.space.sm,
+  },
+  leftRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexShrink: 1,
+  },
+  rightRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: tokens.space.sm,
+  },
+  brandRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: tokens.space.sm,
+  },
+  brandName: {
+    color: tokens.colors.text,
+    fontSize: tokens.type.title,
+    fontWeight: '700',
+    letterSpacing: -0.4,
+  },
+  navTouch: {
+    minHeight: tokens.touchMin,
+    minWidth: tokens.touchMin,
+    justifyContent: 'center',
+  },
+  backText: {
+    color: tokens.colors.text,
+    fontSize: tokens.type.body,
+    fontWeight: '600',
+  },
+  lockLink: {
+    color: tokens.colors.mint,
+    fontSize: tokens.type.small,
+    fontWeight: '600',
+  },
+  titleBlock: {
+    gap: tokens.space.xs,
+  },
+  title: {
+    color: tokens.colors.text,
+    fontSize: tokens.type.hero,
+    fontWeight: '700',
+    letterSpacing: -0.6,
+  },
+  subtitle: {
+    color: tokens.colors.muted,
+    fontSize: tokens.type.small,
+  },
+  body: {
+    flex: 1,
+  },
+});

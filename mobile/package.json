@@ -1,0 +1,46 @@
+{
+  "name": "seyru-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Seyru private one-to-one messenger (Android & iOS bare React Native)",
+  "license": "AGPL-3.0-only",
+  "scripts": {
+    "start": "react-native start",
+    "android": "react-native run-android",
+    "ios": "react-native run-ios",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint \"src/**/*.{ts,tsx}\" \"__tests__/**/*.ts\"",
+    "format": "prettier --check \"src/**/*.{ts,tsx}\" \"__tests__/**/*.ts\"",
+    "format:write": "prettier --write \"src/**/*.{ts,tsx}\" \"__tests__/**/*.ts\"",
+    "test": "jest",
+    "test:node": "node --test __tests__/*.node.test.mjs"
+  },
+  "dependencies": {
+    "react": "18.3.1",
+    "react-native": "0.76.6",
+    "react-native-safe-area-context": "4.14.0",
+    "react-native-svg": "15.11.1",
+    "react-native-webrtc": "124.0.4"
+  },
+  "devDependencies": {
+    "@babel/core": "7.26.0",
+    "@babel/preset-env": "7.26.0",
+    "@babel/runtime": "7.26.0",
+    "@react-native/babel-preset": "0.76.6",
+    "@react-native/eslint-config": "0.76.6",
+    "@react-native/metro-config": "0.76.6",
+    "@react-native/typescript-config": "0.76.6",
+    "@types/jest": "29.5.14",
+    "@types/react": "18.3.18",
+    "@types/react-test-renderer": "18.3.1",
+    "eslint": "8.57.1",
+    "jest": "29.7.0",
+    "prettier": "3.4.2",
+    "react-test-renderer": "18.3.1",
+    "ts-jest": "29.2.5",
+    "typescript": "5.7.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

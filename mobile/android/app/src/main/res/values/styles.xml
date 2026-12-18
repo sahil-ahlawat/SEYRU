@@ -1,0 +1,13 @@
+<resources>
+    <style name="Theme.Seyru.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/seyru_ink</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_mark</item>
+        <item name="postSplashScreenTheme">@style/AppTheme</item>
+    </style>
+
+    <style name="AppTheme" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/seyru_ink</item>
+        <item name="android:statusBarColor">@color/seyru_ink</item>
+        <item name="android:navigationBarColor">@color/seyru_ink</item>
+    </style>
+</resources>

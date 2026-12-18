@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Seyru WSS Stream Frame v1",
+  "type": "object",
+  "required": ["type", "seq", "deliveryId", "payloadBase64", "createdAtUtc", "expiresAtUtc"],
+  "properties": {
+    "type": { "const": "envelope" },
+    "seq": { "type": "integer", "minimum": 1 },
+    "deliveryId": { "type": "string", "minLength": 16 },
+    "payloadBase64": { "type": "string" },
+    "createdAtUtc": { "type": "string", "format": "date-time" },
+    "expiresAtUtc": { "type": "string", "format": "date-time" }
+  }
+}

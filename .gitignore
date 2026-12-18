@@ -1,0 +1,67 @@
+# Seyru repository ignore rules
+# Keep release outputs, credentials, virtualenvs, local databases and build caches out of Git.
+
+# Environments and secrets
+.venv/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p8
+*.p12
+*.mobileprovision
+*.keystore
+*.jks
+google-services.json
+GoogleService-Info.plist
+release/
+secrets/
+
+# Local server data and SQLite files
+server/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Node / Mobile JS
+node_modules/
+mobile/node_modules/
+.expo/
+dist/
+coverage/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Android native build artifacts
+mobile/android/.gradle/
+mobile/android/app/build/
+mobile/android/build/
+mobile/android/local.properties
+*.apk
+*.aab
+
+# iOS native build artifacts
+mobile/ios/Pods/
+mobile/ios/build/
+mobile/ios/DerivedData/
+*.ipa
+*.xcarchive
+*.dSYM
+
+# Go build outputs
+server/bin/
+*.out
+
+# OS / Editor / Python cache files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+__pycache__/
+*.pyc

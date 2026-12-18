@@ -1,0 +1,19 @@
+FROM golang:1.24.0-alpine3.21 AS builder
+
+WORKDIR /src
+COPY server/go.mod server/go.sum ./
+RUN go mod download
+COPY server/ ./
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/seyru-server ./cmd/seyru-server
+
+FROM alpine:3.21.3
+RUN addgroup -S seyru && adduser -S -G seyru -u 10001 seyru \
+    && apk add --no-cache ca-certificates wget
+COPY --from=builder /out/seyru-server /usr/local/bin/seyru-server
+RUN mkdir -p /var/lib/seyru/blobs && chown -R seyru:seyru /var/lib/seyru
+
+USER seyru
+EXPOSE 8443
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+  CMD wget -qO- http://127.0.0.1:8443/healthz || exit 1
+ENTRYPOINT ["/usr/local/bin/seyru-server"]

@@ -1,0 +1,186 @@
+openapi: 3.1.0
+info:
+  title: Seyru Relay Gateway API
+  version: 1.0.0
+  description: >
+    Minimal capability-authenticated relay gateway for Seyru one-to-one private messaging.
+    No global user directory, no plaintext storage, and strict scoped bearer capabilities.
+paths:
+  /healthz:
+    get:
+      summary: Liveness probe
+      responses:
+        "200":
+          description: Service alive
+  /readyz:
+    get:
+      summary: Readiness probe (verifies SQLite WAL)
+      responses:
+        "200":
+          description: Ready
+        "503":
+          description: Storage unavailable
+  /v1/routes:
+    post:
+      summary: Create an anonymous quota-limited route with scoped capabilities
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ownerPubKey]
+              properties:
+                ownerPubKey: { type: string }
+                mode: { type: string, enum: [standard, high, maximum] }
+      responses:
+        "201":
+          description: Route and initial capabilities issued
+        "429":
+          description: Bootstrap rate limit reached
+  /v1/challenges:
+    post:
+      summary: Issue single-use operation-bound challenge nonce
+      responses:
+        "201":
+          description: Challenge nonce issued
+  /v1/routes/{routeId}:
+    delete:
+      summary: Revoke route with Ed25519 challenge signature (idempotent)
+      parameters:
+        - name: routeId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: X-Seyru-Challenge-Nonce
+          in: header
+          required: true
+          schema: { type: string }
+        - name: X-Seyru-Challenge-Sig
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Route revoked
+        "401":
+          description: Unauthorized
+  /v1/invites:
+    post:
+      summary: Create one-use 5-minute invitation
+      responses:
+        "201":
+          description: Invite created
+  /v1/invites/redeem:
+    post:
+      summary: Atomically redeem pending invitation
+      responses:
+        "200":
+          description: Invite redeemed
+        "401":
+          description: Invalid secret
+        "409":
+          description: Already redeemed or self-redeem
+        "410":
+          description: Expired
+  /v1/invites/{inviteId}/confirm:
+    post:
+      summary: Mutual peer confirmation prior to route activation
+      responses:
+        "200":
+          description: Confirmation state updated
+  /v1/envelopes:
+    post:
+      summary: Submit encrypted envelope (<= 64 KiB) with write capability
+      responses:
+        "202":
+          description: Envelope accepted or idempotently deduplicated
+        "409":
+          description: Delivery ID mismatch or peer offline in live-only mode
+        "413":
+          description: Payload > 64 KiB or route quota exceeded
+        "429":
+          description: Rate limited
+  /v1/stream:
+    get:
+      summary: Upgrade to authenticated WSS delivery stream
+      parameters:
+        - name: Authorization
+          in: header
+          required: true
+          schema: { type: string }
+        - name: X-Seyru-Route-Id
+          in: header
+          required: true
+          schema: { type: string }
+        - name: X-Seyru-After-Seq
+          in: header
+          required: false
+          schema: { type: integer }
+      responses:
+        "101":
+          description: Switching Protocols to WebSocket
+  /v1/acks:
+    post:
+      summary: Idempotently acknowledge and delete delivered envelopes
+      responses:
+        "200":
+          description: Envelopes deleted
+  /v1/blobs:
+    post:
+      summary: Reserve capped encrypted blob upload (<= 25 MiB)
+      responses:
+        "201":
+          description: Blob lease created with scoped upload/download/delete tokens
+  /v1/blobs/{blobId}/chunks/{index}:
+    put:
+      summary: Upload encrypted chunk
+      responses:
+        "200":
+          description: Chunk stored atomically
+    get:
+      summary: Download encrypted chunk
+      responses:
+        "200":
+          description: Binary ciphertext chunk
+  /v1/blobs/{blobId}/finalize:
+    post:
+      summary: Finalize uploaded blob
+      responses:
+        "200":
+          description: Finalized
+  /v1/blobs/{blobId}:
+    delete:
+      summary: Delete blob and reclaim lease
+      responses:
+        "200":
+          description: Deleted
+  /v1/push:
+    put:
+      summary: Register or update generic push wake token
+      responses:
+        "200":
+          description: Updated
+    delete:
+      summary: Remove push mapping
+      responses:
+        "200":
+          description: Removed
+  /v1/turn:
+    post:
+      summary: Issue short-lived coturn credentials
+      responses:
+        "200":
+          description: Short-lived TURN credentials issued
+  /v1/reports:
+    post:
+      summary: Submit explicitly authorized abuse report
+      responses:
+        "201":
+          description: Report stored in isolated moderation store
+  /v1/reports/{reportId}:
+    get:
+      summary: Check report status using status capability
+      responses:
+        "200":
+          description: Current report status

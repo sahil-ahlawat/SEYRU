@@ -1,0 +1,14 @@
+{
+  "description": "Synthetic non-sensitive test fixtures for local verification (excluded from production mobile bundles).",
+  "contacts": [
+    {
+      "alias": "Mira Rao",
+      "mode": "high",
+      "sampleMedia": "design/silk.png"
+    },
+    {
+      "alias": "Kabir Sen",
+      "mode": "high"
+    }
+  ]
+}

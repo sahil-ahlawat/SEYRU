@@ -1,0 +1,256 @@
+import React, { useState } from 'react';
+import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Button } from '../components/Button';
+import { ScreenShell } from '../components/ScreenShell';
+import { en } from '../i18n/en';
+import { tokens } from '../theme/tokens';
+import type { DeviceCapabilities, ProtectionMode } from '../native/types';
+
+interface PrivacySettingsScreenProps {
+  mode: ProtectionMode;
+  capabilities: DeviceCapabilities;
+  relayCallsDefault: boolean;
+  pushEnabled: boolean;
+  reducedMotion: boolean;
+  hapticsEnabled: boolean;
+  onChangeMode: (mode: ProtectionMode) => void;
+  onTogglePreference: (
+    key: 'reducedMotion' | 'hapticsEnabled' | 'relayCallsDefault' | 'pushEnabled',
+    value: boolean,
+  ) => void;
+  onOpenPolicy: (topic: 'privacy' | 'terms' | 'safety' | 'help') => void;
+  onEraseIdentity: () => void;
+  onBack: () => void;
+  onLockNow: () => void;
+}
+
+export function PrivacySettingsScreen({
+  mode,
+  capabilities,
+  relayCallsDefault,
+  pushEnabled,
+  reducedMotion,
+  hapticsEnabled,
+  onChangeMode,
+  onTogglePreference,
+  onOpenPolicy,
+  onEraseIdentity,
+  onBack,
+  onLockNow,
+}: PrivacySettingsScreenProps): React.JSX.Element {
+  const [confirmErase, setConfirmErase] = useState(false);
+
+  return (
+    <ScreenShell
+      title={en.settings.title}
+      onBack={onBack}
+      backLabel={en.settings.backLabel}
+      onLockNow={onLockNow}
+    >
+      <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>
+            {en.settings.viewerGuardCard} ·{' '}
+            {mode === 'maximum' ? 'Maximum' : mode === 'high' ? 'On' : 'Standard'}
+          </Text>
+          <Text style={styles.cardBody}>{en.settings.viewerGuardDesc}</Text>
+          <View style={styles.modeRow}>
+            {(['standard', 'high', 'maximum'] as const).map((m) => (
+              <Button
+                key={m}
+                compact
+                variant={mode === m ? 'primary' : 'secondary'}
+                disabled={m !== 'standard' && !capabilities.frontCameraAvailable}
+                title={m.charAt(0).toUpperCase() + m.slice(1)}
+                onPress={() => onChangeMode(m)}
+                style={styles.flex}
+              />
+            ))}
+          </View>
+        </View>
+
+        <View style={styles.card}>
+          <View style={styles.switchRow}>
+            <View style={styles.switchCopy}>
+              <Text style={styles.cardTitle}>
+                {en.settings.callRelayCard} · {relayCallsDefault ? 'On' : 'Off'}
+              </Text>
+              <Text style={styles.cardBody}>{en.settings.callRelayDesc}</Text>
+            </View>
+            <Switch
+              accessibilityLabel={en.settings.callRelayCard}
+              disabled={mode === 'maximum'}
+              value={mode === 'maximum' ? true : relayCallsDefault}
+              onValueChange={(v) => onTogglePreference('relayCallsDefault', v)}
+              trackColor={{ false: tokens.colors.raised, true: tokens.colors.mintBorder }}
+              thumbColor={relayCallsDefault ? tokens.colors.mint : tokens.colors.muted}
+            />
+          </View>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>{en.settings.unreadCard}</Text>
+          <Text style={styles.cardBody}>{en.settings.unreadDesc}</Text>
+        </View>
+
+        <View style={styles.card}>
+          <View style={styles.switchRow}>
+            <View style={styles.switchCopy}>
+              <Text style={styles.cardTitle}>{en.settings.pushCard}</Text>
+              <Text style={styles.cardBody}>{en.settings.pushDesc}</Text>
+            </View>
+            <Switch
+              accessibilityLabel={en.settings.pushCard}
+              value={pushEnabled}
+              onValueChange={(v) => onTogglePreference('pushEnabled', v)}
+              trackColor={{ false: tokens.colors.raised, true: tokens.colors.mintBorder }}
+              thumbColor={pushEnabled ? tokens.colors.mint : tokens.colors.muted}
+            />
+          </View>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>{en.settings.sensorsTitle}</Text>
+          <Text style={styles.cardBody}>
+            Biometrics: {capabilities.biometricEnrolled ? 'Enrolled' : 'Not enrolled'} · Front
+            camera: {capabilities.frontCameraAvailable ? 'Available' : 'Unavailable'} · Capture
+            guard: {capabilities.captureProtectionSupported ? 'Supported' : 'Platform limited'}
+          </Text>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>{en.settings.accessibilityTitle}</Text>
+          <View style={styles.switchRow}>
+            <Text style={styles.cardBody}>{en.settings.reducedMotion}</Text>
+            <Switch
+              accessibilityLabel={en.settings.reducedMotion}
+              value={reducedMotion}
+              onValueChange={(v) => onTogglePreference('reducedMotion', v)}
+            />
+          </View>
+          <View style={styles.switchRow}>
+            <Text style={styles.cardBody}>{en.settings.haptics}</Text>
+            <Switch
+              accessibilityLabel={en.settings.haptics}
+              value={hapticsEnabled}
+              onValueChange={(v) => onTogglePreference('hapticsEnabled', v)}
+            />
+          </View>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.cardTitle}>{en.settings.legalTitle}</Text>
+          <View style={styles.policyGrid}>
+            <Button
+              compact
+              variant="secondary"
+              title={en.settings.privacyPolicy}
+              onPress={() => onOpenPolicy('privacy')}
+            />
+            <Button
+              compact
+              variant="secondary"
+              title={en.settings.termsOfUse}
+              onPress={() => onOpenPolicy('terms')}
+            />
+            <Button
+              compact
+              variant="secondary"
+              title={en.settings.safetyStandards}
+              onPress={() => onOpenPolicy('safety')}
+            />
+            <Button
+              compact
+              variant="secondary"
+              title={en.settings.helpSupport}
+              onPress={() => onOpenPolicy('help')}
+            />
+          </View>
+        </View>
+
+        {!confirmErase ? (
+          <Button
+            testID="settings-erase-btn"
+            variant="ghost"
+            title={en.settings.eraseIdentity}
+            onPress={() => setConfirmErase(true)}
+          />
+        ) : (
+          <View style={[styles.card, styles.dangerBorder]}>
+            <Text style={styles.dangerTitle}>{en.lock.resetConfirmTitle}</Text>
+            <Text style={styles.cardBody}>{en.lock.resetConfirmBody}</Text>
+            <View style={styles.modeRow}>
+              <Button
+                variant="secondary"
+                title={en.lock.cancel}
+                onPress={() => setConfirmErase(false)}
+                style={styles.flex}
+              />
+              <Button
+                variant="danger"
+                title={en.lock.resetConfirmCta}
+                onPress={onEraseIdentity}
+                style={styles.flex}
+              />
+            </View>
+          </View>
+        )}
+      </ScrollView>
+    </ScreenShell>
+  );
+}
+
+const styles = StyleSheet.create({
+  scroll: {
+    gap: tokens.space.md,
+    paddingBottom: tokens.space.xl,
+  },
+  card: {
+    backgroundColor: tokens.colors.surface,
+    borderRadius: tokens.radius.panel,
+    padding: tokens.space.lg,
+    gap: tokens.space.sm,
+  },
+  dangerBorder: {
+    borderWidth: 1,
+    borderColor: tokens.colors.danger,
+  },
+  cardTitle: {
+    color: tokens.colors.text,
+    fontSize: tokens.type.body,
+    fontWeight: '700',
+  },
+  dangerTitle: {
+    color: tokens.colors.danger,
+    fontSize: tokens.type.body,
+    fontWeight: '700',
+  },
+  cardBody: {
+    color: tokens.colors.muted,
+    fontSize: tokens.type.small,
+    lineHeight: 20,
+  },
+  modeRow: {
+    flexDirection: 'row',
+    gap: tokens.space.sm,
+    paddingTop: tokens.space.xs,
+  },
+  switchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: tokens.space.md,
+  },
+  switchCopy: {
+    flex: 1,
+    gap: tokens.space.xs,
+  },
+  policyGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: tokens.space.sm,
+  },
+  flex: {
+    flex: 1,
+  },
+});

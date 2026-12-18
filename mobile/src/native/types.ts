@@ -1,0 +1,145 @@
+/**
+ * Strict TypeScript definitions for the native trust boundary.
+ * JS only ever holds opaque handles, metadata, and sessionGeneration counters.
+ * Private keys, decrypted message bodies, and media bytes remain inside native Swift/Kotlin.
+ */
+
+export type ProtectionMode = 'standard' | 'high' | 'maximum';
+
+export type GuardState = 'LOCKED' | 'AUTH_PENDING' | 'CHECKING' | 'VISIBLE';
+
+export type OnboardingStep =
+  | 'welcome'
+  | 'consent'
+  | 'mode_select'
+  | 'camera_disclosure'
+  | 'complete';
+
+export type GuardLossReason =
+  | 'initial'
+  | 'user_lock'
+  | 'no_face'
+  | 'multiple_faces'
+  | 'stale_frame'
+  | 'session_timeout'
+  | 'background'
+  | 'focus_lost'
+  | 'capture_signal'
+  | 'permission_lost'
+  | 'camera_error'
+  | 'biometric_invalidated';
+
+export interface DeviceCapabilities {
+  biometricAvailable: boolean;
+  biometricEnrolled: boolean;
+  biometricStrong: boolean;
+  frontCameraAvailable: boolean;
+  cameraPermissionGranted: boolean;
+  micPermissionGranted: boolean;
+  notificationPermissionGranted: boolean;
+  captureProtectionSupported: boolean;
+  integrityRiskSignal: boolean;
+  auditedProtocolLinked: boolean;
+}
+
+export interface GuardSnapshot {
+  state: GuardState;
+  mode: ProtectionMode;
+  sessionGeneration: number;
+  lastReason: GuardLossReason;
+  lastFrameAgeMs: number;
+  maximumRemainingMs: number;
+}
+
+export interface OpaqueContactSummary {
+  routeId: string;
+  localAlias: string;
+  verified: boolean;
+  identityChanged: boolean;
+  blocked: boolean;
+  unreadCount: number;
+  unreadKind: 'none' | 'text' | 'photo' | 'video' | 'voice';
+  strictestMode: ProtectionMode;
+}
+
+export type MessageDeliveryStatus =
+  | 'queued'
+  | 'sent'
+  | 'delivered'
+  | 'failed'
+  | 'expired';
+
+export interface OpaqueMessageHandle {
+  messageHandle: string;
+  routeId: string;
+  direction: 'in' | 'out';
+  kind: 'text' | 'photo' | 'video' | 'voice';
+  status: MessageDeliveryStatus;
+  createdAtUtc: string;
+  expiresAtUtc: string;
+  viewOnceSeconds?: number;
+  consumed?: boolean;
+  /** Preview label only (never persistent plaintext in JS store). */
+  ephemeralViewLabel?: string;
+}
+
+export type CallState =
+  | 'idle'
+  | 'incoming'
+  | 'outgoing'
+  | 'ringing'
+  | 'connecting'
+  | 'active'
+  | 'reconnecting'
+  | 'held_privacy'
+  | 'busy'
+  | 'timeout'
+  | 'declined'
+  | 'missed'
+  | 'ended';
+
+export interface OpaqueCallState {
+  callHandle: string;
+  routeId: string;
+  isVideo: boolean;
+  relayOnly: boolean;
+  state: CallState;
+  muted: boolean;
+  cameraEnabled: boolean;
+  speakerEnabled: boolean;
+  audioRouteLabel: string;
+  durationSeconds: number;
+  heldCountdownSeconds: number;
+}
+
+export interface PairingVerificationInfo {
+  inviteId: string;
+  routeId: string;
+  safetyCode: string;
+  peerIdentityFingerprint: string;
+  expiresAtUtc: string;
+  agreedMode: ProtectionMode;
+}
+
+export interface NativeErrorPayload {
+  code:
+    | 'NO_NETWORK'
+    | 'AIRPLANE_MODE'
+    | 'PERMISSION_DENIED'
+    | 'BIOMETRIC_LOCKOUT'
+    | 'BIOMETRIC_INVALIDATED'
+    | 'STORAGE_FULL'
+    | 'CAMERA_BUSY'
+    | 'STALE_SESSION'
+    | 'CORRUPT_FILE'
+    | 'SERVER_OUTAGE'
+    | 'EXPIRED_INVITE'
+    | 'CHANGED_IDENTITY'
+    | 'QUOTA_EXCEEDED'
+    | 'PROTOCOL_GATE_BLOCKED'
+    | 'SIZE_LIMIT'
+    | 'RATE_LIMITED'
+    | 'UNKNOWN';
+  message: string;
+  recoverable: boolean;
+}

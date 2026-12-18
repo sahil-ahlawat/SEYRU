@@ -1,0 +1,404 @@
+import React, { useState } from 'react';
+import {
+  FlatList,
+  Modal,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { Banner } from '../components/Banner';
+import { Button } from '../components/Button';
+import { ScreenShell } from '../components/ScreenShell';
+import { en } from '../i18n/en';
+import { tokens } from '../theme/tokens';
+import type {
+  NativeErrorPayload,
+  OpaqueContactSummary,
+  OpaqueMessageHandle,
+  ProtectionMode,
+} from '../native/types';
+import type { NetworkConnectivity } from '../state/appReducer';
+
+interface ChatScreenProps {
+  contact: OpaqueContactSummary;
+  mode: ProtectionMode;
+  maximumRemainingMs: number;
+  network: NetworkConnectivity;
+  messages: OpaqueMessageHandle[];
+  draft: string;
+  error: NativeErrorPayload | null;
+  onChangeDraft: (text: string) => void;
+  onSendText: () => void;
+  onRetryMessage: (messageHandle: string) => void;
+  onOpenAttachmentSheet: () => void;
+  onOpenViewOnceMedia: (messageHandle: string) => void;
+  onStartVoiceCall: () => void;
+  onStartVideoCall: () => void;
+  onOpenContactDetails: () => void;
+  onBack: () => void;
+  onLockNow: () => void;
+  onDismissError: () => void;
+}
+
+function statusLabel(status: OpaqueMessageHandle['status']): string {
+  switch (status) {
+    case 'queued':
+      return en.chat.statusQueued;
+    case 'sent':
+      return en.chat.statusSent;
+    case 'delivered':
+      return en.chat.statusDelivered;
+    case 'failed':
+      return en.chat.statusFailed;
+    case 'expired':
+      return en.chat.statusExpired;
+  }
+}
+
+export function ChatScreen({
+  contact,
+  mode,
+  maximumRemainingMs,
+  network,
+  messages,
+  draft,
+  error,
+  onChangeDraft,
+  onSendText,
+  onRetryMessage,
+  onOpenAttachmentSheet,
+  onOpenViewOnceMedia,
+  onStartVoiceCall,
+  onStartVideoCall,
+  onOpenContactDetails,
+  onBack,
+  onLockNow,
+  onDismissError,
+}: ChatScreenProps): React.JSX.Element {
+  const [confirmMediaHandle, setConfirmMediaHandle] = useState<string | null>(null);
+
+  const trustLine = contact.identityChanged
+    ? en.chat.unverifiedStatus
+    : mode === 'maximum'
+      ? `${en.chat.verifiedStatus} · ${en.chat.maximumTag} (${Math.ceil(maximumRemainingMs / 1000)}s)`
+      : mode === 'high'
+        ? `${en.chat.verifiedStatus} · ${en.chat.viewerGuardTag}`
+        : en.chat.verifiedStatus;
+
+  return (
+    <ScreenShell
+      onBack={onBack}
+      backLabel={contact.localAlias}
+      onLockNow={onLockNow}
+      rightAction={
+        <View style={styles.callRow}>
+          <Button
+            compact
+            variant="ghost"
+            accessibilityLabel={en.chat.voiceCallLabel}
+            title="Call"
+            disabled={contact.blocked || contact.identityChanged}
+            onPress={onStartVoiceCall}
+          />
+          <Button
+            compact
+            variant="ghost"
+            accessibilityLabel={en.chat.videoCallLabel}
+            title="Video"
+            disabled={contact.blocked || contact.identityChanged}
+            onPress={onStartVideoCall}
+          />
+          <Button
+            compact
+            variant="ghost"
+            accessibilityLabel={en.contactDetails.title}
+            title="Info"
+            onPress={onOpenContactDetails}
+          />
+        </View>
+      }
+    >
+      <View style={styles.root}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={trustLine}
+          onPress={onOpenContactDetails}
+        >
+          <Text
+            style={[
+              styles.trustSub,
+              contact.identityChanged ? styles.dangerText : undefined,
+            ]}
+            allowFontScaling
+            maxFontSizeMultiplier={1.8}
+          >
+            {trustLine}
+          </Text>
+        </Pressable>
+
+        {error ? (
+          <Banner message={error.message} tone="danger" onDismiss={onDismissError} />
+        ) : null}
+
+        {network === 'offline' ? (
+          <Banner message={en.inbox.offlineBanner} tone="warning" />
+        ) : null}
+
+        <Text style={styles.readClearNotice} allowFontScaling maxFontSizeMultiplier={1.8}>
+          {en.chat.readClearNotice}
+        </Text>
+
+        <FlatList
+          data={messages}
+          keyExtractor={(item) => item.messageHandle}
+          contentContainerStyle={styles.listContent}
+          showsVerticalScrollIndicator={false}
+          renderItem={({ item }) => {
+            const isOut = item.direction === 'out';
+            const isMedia = item.kind !== 'text';
+            return (
+              <View
+                style={[
+                  styles.bubble,
+                  isOut ? styles.outBubble : styles.inBubble,
+                ]}
+              >
+                {isMedia ? (
+                  item.consumed ? (
+                    <Text style={isOut ? styles.outMuted : styles.inMuted}>
+                      {en.chat.mediaExpired}
+                    </Text>
+                  ) : (
+                    <Button
+                      compact
+                      variant={isOut ? 'secondary' : 'primary'}
+                      title={
+                        item.kind === 'photo'
+                          ? `${en.chat.openPhoto} · ${item.viewOnceSeconds ?? 5}s`
+                          : item.kind === 'video'
+                            ? en.chat.openVideo
+                            : en.chat.openVoice
+                      }
+                      onPress={() => setConfirmMediaHandle(item.messageHandle)}
+                    />
+                  )
+                ) : (
+                  <Text
+                    style={isOut ? styles.outText : styles.inText}
+                    allowFontScaling
+                    maxFontSizeMultiplier={2.2}
+                  >
+                    {item.ephemeralViewLabel ?? ''}
+                  </Text>
+                )}
+
+                {isOut ? (
+                  <Pressable
+                    disabled={item.status !== 'failed'}
+                    onPress={() => onRetryMessage(item.messageHandle)}
+                  >
+                    <Text style={styles.statusTag}>
+                      {statusLabel(item.status)}
+                    </Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            );
+          }}
+        />
+
+        <View style={styles.composerRow}>
+          <Button
+            variant="secondary"
+            accessibilityLabel={en.chat.attachLabel}
+            title="+"
+            disabled={contact.blocked || contact.identityChanged}
+            onPress={onOpenAttachmentSheet}
+            style={styles.iconBtn}
+          />
+          <TextInput
+            testID="chat-composer-input"
+            value={draft}
+            onChangeText={onChangeDraft}
+            placeholder={en.chat.composerPlaceholder}
+            placeholderTextColor={tokens.colors.muted}
+            multiline
+            autoComplete="off"
+            autoCorrect={false}
+            importantForAutofill="no"
+            editable={!contact.blocked && !contact.identityChanged}
+            style={styles.composerInput}
+          />
+          <Button
+            testID="chat-send-btn"
+            variant="primary"
+            accessibilityLabel={en.chat.sendLabel}
+            title={en.chat.sendLabel}
+            disabled={
+              contact.blocked ||
+              contact.identityChanged ||
+              draft.trim().length === 0
+            }
+            onPress={onSendText}
+          />
+        </View>
+      </View>
+
+      <Modal
+        visible={confirmMediaHandle !== null}
+        transparent
+        animationType="none"
+        onRequestClose={() => setConfirmMediaHandle(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>{en.chat.viewOnceWarningTitle}</Text>
+            <Text style={styles.modalBody}>{en.chat.viewOnceWarningBody}</Text>
+            <View style={styles.modalActions}>
+              <Button
+                variant="secondary"
+                title={en.lock.cancel}
+                onPress={() => setConfirmMediaHandle(null)}
+                style={styles.flex}
+              />
+              <Button
+                variant="primary"
+                title={en.chat.confirmOpen}
+                onPress={() => {
+                  const target = confirmMediaHandle;
+                  setConfirmMediaHandle(null);
+                  if (target) {
+                    onOpenViewOnceMedia(target);
+                  }
+                }}
+                style={styles.flex}
+              />
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </ScreenShell>
+  );
+}
+
+const styles = StyleSheet.create({
+  root: {
+    flex: 1,
+    gap: tokens.space.sm,
+  },
+  callRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: tokens.space.xs,
+  },
+  trustSub: {
+    color: tokens.colors.muted,
+    fontSize: tokens.type.small,
+  },
+  dangerText: {
+    color: tokens.colors.danger,
+  },
+  readClearNotice: {
+    color: tokens.colors.muted,
+    fontSize: tokens.type.small,
+    textAlign: 'center',
+    paddingVertical: tokens.space.xs,
+  },
+  listContent: {
+    flexGrow: 1,
+    justifyContent: 'flex-end',
+    gap: tokens.space.sm,
+    paddingVertical: tokens.space.sm,
+  },
+  bubble: {
+    maxWidth: '86%',
+    borderRadius: tokens.radius.bubble,
+    paddingHorizontal: tokens.space.base,
+    paddingVertical: tokens.space.md,
+    gap: tokens.space.xs,
+  },
+  inBubble: {
+    alignSelf: 'flex-start',
+    backgroundColor: tokens.colors.surface,
+  },
+  outBubble: {
+    alignSelf: 'flex-end',
+    backgroundColor: tokens.colors.mint,
+  },
+  inText: {
+    color: tokens.colors.text,
+    fontSize: tokens.type.body,
+    lineHeight: 22,
+  },
+  outText: {
+    color: tokens.colors.onMint,
+    fontSize: tokens.type.body,
+    lineHeight: 22,
+  },
+  inMuted: {
+    color: tokens.colors.muted,
+    fontSize: tokens.type.small,
+  },
+  outMuted: {
+    color: tokens.colors.onMint,
+    fontSize: tokens.type.small,
+  },
+  statusTag: {
+    color: tokens.colors.onMint,
+    fontSize: 11,
+    opacity: 0.75,
+    alignSelf: 'flex-end',
+  },
+  composerRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: tokens.space.sm,
+    paddingTop: tokens.space.xs,
+  },
+  iconBtn: {
+    width: tokens.touchMin,
+    paddingHorizontal: 0,
+  },
+  composerInput: {
+    flex: 1,
+    minHeight: tokens.touchMin,
+    maxHeight: 120,
+    backgroundColor: tokens.colors.surface,
+    color: tokens.colors.text,
+    borderRadius: tokens.radius.bubble,
+    paddingHorizontal: tokens.space.base,
+    paddingVertical: tokens.space.md,
+    fontSize: tokens.type.body,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(7, 23, 25, 0.92)',
+    justifyContent: 'center',
+    padding: tokens.space.lg,
+  },
+  modalCard: {
+    backgroundColor: tokens.colors.surface,
+    borderRadius: tokens.radius.panel,
+    padding: tokens.space.lg,
+    gap: tokens.space.md,
+  },
+  modalTitle: {
+    color: tokens.colors.text,
+    fontSize: tokens.type.title,
+    fontWeight: '700',
+  },
+  modalBody: {
+    color: tokens.colors.muted,
+    fontSize: tokens.type.body,
+    lineHeight: 22,
+  },
+  modalActions: {
+    flexDirection: 'row',
+    gap: tokens.space.sm,
+  },
+  flex: {
+    flex: 1,
+  },
+});

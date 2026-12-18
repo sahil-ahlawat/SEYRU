@@ -21,7 +21,9 @@ for dpi,s in zip(['mdpi','hdpi','xhdpi','xxhdpi','xxxhdpi'],[48,72,96,144,192]):
  for name,n in [('launcher',s),('foreground',s*9//4),('mono',s*9//4),('notify',s//2)]:
   pic(f'design/android/mipmap-{dpi}/ic_{name}.png',(n,n),'RGB' if name=='launcher' else 'RGBA')
 for p in (base/'design').rglob('*.xml'): ET.parse(p)
-for p in base.rglob('*.json'): json.loads(p.read_text(encoding='utf8'))
+for p in base.rglob('*.json'):
+ if 'node_modules' not in p.parts and '.venv' not in p.parts and 'build' not in p.parts and 'release' not in p.parts:
+  json.loads(p.read_text(encoding='utf8'))
 data=json.loads((base/'store/metadata.json').read_text(encoding='utf8'))
 for k,v in [('apple',{'name':30,'subtitle':30,'keywords':100,'promotional':170}),('play',{'title':30,'short':80})]:
  for field,n in v.items():

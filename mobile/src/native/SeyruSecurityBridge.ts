@@ -291,6 +291,13 @@ export class SeyruSecurityBridge {
     );
   }
 
+  async cancelMediaUpload(uploadHandle: string): Promise<void> {
+    if (!this.module) {
+      return;
+    }
+    return this.module.cancelMediaUpload(uploadHandle);
+  }
+
   async openViewOnceMedia(
     messageHandle: string,
     generation: number,

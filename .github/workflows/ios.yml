@@ -1,0 +1,81 @@
+name: iOS Simulator Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ios-simulator:
+    runs-on: macos-15
+    env:
+      LIBSIGNAL_FFI_PREBUILD_CHECKSUM: b93bd716ac485490d9a11bc791502f6e63fe754583d6e7ac20a9169a77f7c4ad
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Setup Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.10"
+
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci --no-audit --no-fund
+
+      - name: Install CocoaPods
+        working-directory: mobile/ios
+        run: pod install --repo-update
+
+      - name: Build Seyru for iOS Simulator
+        working-directory: mobile/ios
+        run: |
+          xcodebuild \
+            -workspace Seyru.xcworkspace \
+            -scheme Seyru \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Run SeyruTests on iOS Simulator
+        working-directory: mobile/ios
+        run: |
+          SIM_ID=$(xcrun simctl list devices available iPhone -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) for x in d[k] if 'iPhone' in x['name']))")
+          xcodebuild \
+            -workspace Seyru.xcworkspace \
+            -scheme Seyru \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,id=${SIM_ID}" \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            test
+
+      - name: Package Simulator .app artifact
+        run: |
+          mkdir -p dist-ios
+          APP_PATH=$(find mobile/ios/build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -n1)
+          tar -czf dist-ios/Seyru-iphonesimulator.app.tar.gz -C "$(dirname "$APP_PATH")" "$(basename "$APP_PATH")"
+          shasum -a 256 dist-ios/Seyru-iphonesimulator.app.tar.gz > dist-ios/SHA256SUMS.txt
+          cat dist-ios/SHA256SUMS.txt
+
+      - name: Upload iOS Simulator artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: seyru-ios-simulator-app
+          path: dist-ios/
+          if-no-files-found: error

@@ -33,7 +33,7 @@ services:
       retries: 3
 
   caddy:
-    image: caddy:2.8.4-alpine@sha256:94b00b1e10a8e6b4f3a1be0f15d917423a5ee4b7b7d53d1c482e7de4b92e1ef8
+    image: caddy:2.8.4-alpine@sha256:af32e97399febea808609119bb21544d0265c58a02836576e32a2d082c262c17
     restart: unless-stopped
     read_only: true
     security_opt:
@@ -51,7 +51,7 @@ services:
       - caddy_config:/config
 
   coturn:
-    image: coturn/coturn:4.6.3-alpine@sha256:c17b2c71570987443d8fb8a34fd245184122b23c6c5dc5f82628d524e6f5cc57
+    image: coturn/coturn:4.6.3-alpine@sha256:e2bca2f79a4269d7240de5872ab60a9305013ad37296d2acf14f9510874346be
     restart: unless-stopped
     read_only: true
     security_opt:

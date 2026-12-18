@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useReducer, useState } from 'react';
+import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { AppState, BackHandler, Linking, Platform } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SeyruSyncCoordinator } from './api/syncCoordinator';
 import {
   NativeBridgeUnavailableError,
   seyruBridge,
@@ -55,9 +56,17 @@ export function App(): React.JSX.Element {
   const [pendingVerify, setPendingVerify] = useState<PairingVerificationInfo | null>(null);
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [recordingHandle, setRecordingHandle] = useState<string | null>(null);
+  const syncRef = useRef<SeyruSyncCoordinator | null>(null);
+
+  if (!syncRef.current) {
+    syncRef.current = new SeyruSyncCoordinator(seyruBridge, {
+      onConnectivityChanged: (network) => dispatch({ type: 'SET_NETWORK', network }),
+    });
+  }
 
   const lockNow = useCallback(
     async (reason: string) => {
+      syncRef.current?.stopForeground();
       try {
         if (seyruBridge.isAvailable) {
           const snap = await seyruBridge.lockNow(reason);
@@ -161,6 +170,18 @@ export function App(): React.JSX.Element {
     return () => sub.remove();
   }, [state.guard.state, state.identityInitialized, state.route]);
 
+  useEffect(() => {
+    const coordinator = syncRef.current;
+    if (!coordinator) {
+      return;
+    }
+    if (state.identityInitialized && state.guard.state === 'VISIBLE' && seyruBridge.isAvailable) {
+      void coordinator.startForeground(state.guard.sessionGeneration).catch(() => undefined);
+    } else {
+      coordinator.stopForeground();
+    }
+  }, [state.identityInitialized, state.guard.state, state.guard.sessionGeneration]);
+
   const refreshContacts = useCallback(async (generation: number) => {
     try {
       const contacts = await seyruBridge.listContacts(generation);
@@ -218,6 +239,13 @@ export function App(): React.JSX.Element {
         routeId,
         state.guard.sessionGeneration,
       );
+      if (state.guard.mode === 'maximum') {
+        syncRef.current?.setMaximumConversationLive(
+          routeId,
+          true,
+          state.guard.sessionGeneration,
+        );
+      }
       dispatch({ type: 'MESSAGES_LOADED', messages });
       dispatch({ type: 'NAVIGATE', route: { name: 'chat', routeId } });
     } catch (err) {
@@ -494,8 +522,26 @@ export function App(): React.JSX.Element {
             if (!trimmed) {
               return;
             }
-            void seyruBridge
-              .sendEncryptedText(r.routeId, trimmed, state.guard.sessionGeneration)
+            const sendPromise = syncRef.current
+              ? syncRef.current
+                  .sendEncryptedText(
+                    r.routeId,
+                    trimmed,
+                    state.guard.mode,
+                    state.guard.sessionGeneration,
+                  )
+                  .catch((err) => {
+                    if (state.guard.mode === 'maximum') {
+                      throw err;
+                    }
+                    return seyruBridge.sendEncryptedText(
+                      r.routeId,
+                      trimmed,
+                      state.guard.sessionGeneration,
+                    );
+                  })
+              : seyruBridge.sendEncryptedText(r.routeId, trimmed, state.guard.sessionGeneration);
+            void sendPromise
               .then((msg) => {
                 dispatch({ type: 'SET_DRAFT', routeId: r.routeId, text: '' });
                 dispatch({
@@ -578,6 +624,13 @@ export function App(): React.JSX.Element {
             })
           }
           onBack={() => {
+            if (state.guard.mode === 'maximum') {
+              syncRef.current?.setMaximumConversationLive(
+                r.routeId,
+                false,
+                state.guard.sessionGeneration,
+              );
+            }
             void seyruBridge.closeConversation(r.routeId);
             dispatch({ type: 'NAVIGATE', route: { name: 'inbox' } });
           }}

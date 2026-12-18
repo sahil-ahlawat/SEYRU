@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LibSignalClient
 import Security
 import UIKit
 
@@ -7,11 +8,16 @@ import UIKit
 public final class SeyruSecurityModule: RCTEventEmitter {
     private let keychain = SeyruKeychainManager()
     private let database: SeyruDatabase?
+    private lazy var signalEngine: SeyruSignalEngine? = self.database.map { SeyruSignalEngine(database: $0) }
     private var transientMasterKey: Data?
     private var watchdogTimer: Timer?
     private var activeCalls: [String: [String: Any]] = [:]
     private var activeRecordings: [String: String] = [:]
     private var activeMediaViews: [String: Data] = [:]
+    private var volatileMaxMessages: [String: [(MessageRow, String)]] = [:]
+    private var volatileReplayIds: Set<String> = []
+    private var deliveryToHandleMap: [String: (String, Bool)] = [:]
+    private var activeLiveRoutes: Set<String> = []
 
     private lazy var cameraGuard = SeyruCameraGuard(fsm: self.fsm)
 
@@ -25,6 +31,11 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                     key.resetBytes(in: 0..<key.count)
                 }
                 self?.transientMasterKey = nil
+                self?.signalEngine?.clearMemory()
+                self?.volatileMaxMessages.removeAll()
+                self?.volatileReplayIds.removeAll()
+                self?.deliveryToHandleMap.removeAll()
+                self?.activeLiveRoutes.removeAll()
                 self?.activeMediaViews.removeAll()
                 self?.cameraGuard.stop()
                 DispatchQueue.main.async {
@@ -81,7 +92,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             "notificationPermissionGranted": false,
             "captureProtectionSupported": true,
             "integrityRiskSignal": false,
-            "auditedProtocolLinked": NSClassFromString("LibSignalClient.SessionCipher") != nil,
+            "auditedProtocolLinked": NSClassFromString("LibSignalClient.PreKeyBundle") != nil || NSClassFromString("LibSignalClient.SessionRecord") != nil,
         ])
     }
 
@@ -413,6 +424,11 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         resolve(nil)
     }
 
+    private func isMaximumRoute(_ routeId: String) -> Bool {
+        if fsm.snapshot().mode == .maximum { return true }
+        return database?.listContacts().contains(where: { $0.routeId == routeId && $0.strictestMode == "maximum" }) ?? false
+    }
+
     @objc
     public func openConversation(
         _ routeId: String,
@@ -421,6 +437,12 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
         guard let key = requireUnlockedKey(generation: generation, reject: reject) else { return }
+        activeLiveRoutes.insert(routeId)
+        if isMaximumRoute(routeId) {
+            let list = volatileMaxMessages[routeId] ?? []
+            resolve(list.map { messageRowToDict($0.0, ephemeralLabel: $0.1) })
+            return
+        }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         database?.sweepExpired(nowMs: nowMs)
         let rows = database?.listMessages(routeId: routeId, nowMs: nowMs) ?? []
@@ -440,6 +462,8 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         resolver resolve: @escaping RCTPromiseResolveBlock,
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
+        activeLiveRoutes.remove(routeId)
+        volatileMaxMessages.removeValue(forKey: routeId)
         database?.clearReadIncoming(routeId: routeId)
         resolve(nil)
     }
@@ -453,13 +477,29 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
         guard let key = requireUnlockedKey(generation: generation, reject: reject) else { return }
-        guard NSClassFromString("LibSignalClient.SessionCipher") != nil else {
-            reject("PROTOCOL_GATE_BLOCKED", "Audited Signal protocol library unavailable", nil)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let isMax = isMaximumRoute(routeId)
+        let expMs = nowMs + (isMax ? 60_000 : 24 * 60 * 60_000)
+        let handle = UUID().uuidString
+        if isMax {
+            let row = MessageRow(
+                messageHandle: handle,
+                routeId: routeId,
+                direction: "out",
+                kind: "text",
+                status: "queued",
+                sealedPayload: Data(),
+                viewOnceSeconds: 0,
+                consumed: false,
+                createdAtMs: nowMs,
+                expiresAtMs: expMs
+            )
+            var list = volatileMaxMessages[routeId] ?? []
+            list.append((row, draftText))
+            volatileMaxMessages[routeId] = list
+            resolve(messageRowToDict(row, ephemeralLabel: draftText))
             return
         }
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        let expMs = nowMs + 24 * 60 * 60_000
-        let handle = UUID().uuidString
         let sealed = (try? database?.seal(masterKey: key, plaintext: Data(draftText.utf8))) ?? Data()
         let row = MessageRow(
             messageHandle: handle,
@@ -475,6 +515,364 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         )
         database?.insertMessage(row)
         resolve(messageRowToDict(row, ephemeralLabel: draftText))
+    }
+
+    @objc
+    public func buildLocalPreKeyBundle(
+        _ routeId: String,
+        writeCapability: String,
+        generation: Double,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard let key = requireUnlockedKey(generation: generation, reject: reject),
+              let engine = signalEngine else {
+            return
+        }
+        do {
+            let bundle = try engine.exportPreKeyBundleJson(masterKey: key, routeId: routeId, writeCapability: writeCapability)
+            resolve(bundle)
+        } catch {
+            reject("SIGNAL_BUNDLE_ERROR", error.localizedDescription, error)
+        }
+    }
+
+    @objc
+    public func establishPeerSignalSession(
+        _ routeId: String,
+        readCapability: String,
+        writeCapability: String,
+        peerWriteRouteId: String,
+        peerWriteCapability: String,
+        bundleJson: String,
+        mode: String,
+        generation: Double,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard let key = requireUnlockedKey(generation: generation, reject: reject),
+              let engine = signalEngine else {
+            return
+        }
+        do {
+            let res = try engine.establishPeerSession(
+                masterKey: key,
+                localRouteId: routeId,
+                peerWriteRouteId: peerWriteRouteId,
+                peerWriteCapability: peerWriteCapability,
+                bundleJson: bundleJson,
+                mode: mode,
+                readCapability: readCapability,
+                localWriteCapability: writeCapability
+            )
+            resolve(["safetyCode": res.safetyCode, "verified": res.verified])
+        } catch {
+            reject("SIGNAL_SESSION_ERROR", error.localizedDescription, error)
+        }
+    }
+
+    @objc
+    public func prepareOutgoingSignalEnvelope(
+        _ routeId: String,
+        kind: String,
+        bodyText: String,
+        deliveryId: String,
+        generation: Double,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard let key = requireUnlockedKey(generation: generation, reject: reject),
+              let engine = signalEngine else {
+            return
+        }
+        let liveOnly = isMaximumRoute(routeId)
+        if liveOnly && kind != "text" && kind != "receipt" {
+            reject("UNSUPPORTED_LIVE_MEDIA", "Maximum mode allows ephemeral text only", nil)
+            return
+        }
+        do {
+            let wire = try engine.encryptOutgoing(
+                masterKey: key,
+                routeId: routeId,
+                kind: kind,
+                bodyText: bodyText,
+                deliveryId: deliveryId
+            )
+            let handle = UUID().uuidString
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            if kind == "text" {
+                let expMs = nowMs + (liveOnly ? 60_000 : 24 * 60 * 60_000)
+                if liveOnly {
+                    let row = MessageRow(
+                        messageHandle: handle,
+                        routeId: routeId,
+                        direction: "out",
+                        kind: "text",
+                        status: "queued",
+                        sealedPayload: Data(),
+                        viewOnceSeconds: 0,
+                        consumed: false,
+                        createdAtMs: nowMs,
+                        expiresAtMs: expMs
+                    )
+                    var list = volatileMaxMessages[routeId] ?? []
+                    list.append((row, bodyText))
+                    volatileMaxMessages[routeId] = list
+                    deliveryToHandleMap[deliveryId] = (handle, true)
+                } else {
+                    let sealed = try database?.seal(masterKey: key, plaintext: Data(bodyText.utf8)) ?? Data()
+                    let row = MessageRow(
+                        messageHandle: handle,
+                        routeId: routeId,
+                        direction: "out",
+                        kind: "text",
+                        status: "queued",
+                        sealedPayload: sealed,
+                        viewOnceSeconds: 0,
+                        consumed: false,
+                        createdAtMs: nowMs,
+                        expiresAtMs: expMs
+                    )
+                    database?.insertMessage(row)
+                    deliveryToHandleMap[deliveryId] = (handle, false)
+                }
+            }
+            resolve([
+                "routeId": wire.routeId,
+                "peerRouteId": wire.peerRouteId,
+                "writeCapability": wire.writeCapability,
+                "envelopeBase64": wire.envelopeBase64,
+                "ciphertextType": Int(wire.ciphertextType),
+                "liveOnly": liveOnly,
+                "messageHandle": handle,
+            ])
+        } catch {
+            reject("SIGNAL_ENCRYPT_ERROR", error.localizedDescription, error)
+        }
+    }
+
+    @objc
+    public func markMessageSent(
+        _ messageHandle: String,
+        seq: Double,
+        generation: Double,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard let key = requireUnlockedKey(generation: generation, reject: reject) else { return }
+        for (rid, list) in volatileMaxMessages {
+            if let idx = list.firstIndex(where: { $0.0.messageHandle == messageHandle }) {
+                let old = list[idx].0
+                let updated = MessageRow(
+                    messageHandle: old.messageHandle,
+                    routeId: old.routeId,
+                    direction: old.direction,
+                    kind: old.kind,
+                    status: "sent",
+                    sealedPayload: old.sealedPayload,
+                    viewOnceSeconds: old.viewOnceSeconds,
+                    consumed: old.consumed,
+                    createdAtMs: old.createdAtMs,
+                    expiresAtMs: old.expiresAtMs
+                )
+                var mutable = list
+                mutable[idx] = (updated, list[idx].1)
+                volatileMaxMessages[rid] = mutable
+                resolve(messageRowToDict(updated, ephemeralLabel: list[idx].1))
+                return
+            }
+        }
+        guard let row = database?.getMessage(messageHandle: messageHandle) else {
+            reject("UNKNOWN", "Message handle not found", nil)
+            return
+        }
+        database?.updateMessageStatus(messageHandle: messageHandle, newStatus: "sent")
+        let updated = MessageRow(
+            messageHandle: row.messageHandle,
+            routeId: row.routeId,
+            direction: row.direction,
+            kind: row.kind,
+            status: "sent",
+            sealedPayload: row.sealedPayload,
+            viewOnceSeconds: row.viewOnceSeconds,
+            consumed: row.consumed,
+            createdAtMs: row.createdAtMs,
+            expiresAtMs: row.expiresAtMs
+        )
+        var label: String?
+        if row.kind == "text", let pt = try? database?.unseal(masterKey: key, combined: row.sealedPayload) {
+            label = String(data: pt, encoding: .utf8)
+        }
+        resolve(messageRowToDict(updated, ephemeralLabel: label))
+    }
+
+    @objc
+    public func receiveIncomingSignalEnvelope(
+        _ routeId: String,
+        seq: Double,
+        deliveryId: String,
+        payloadBase64: String,
+        liveOnly: Bool,
+        generation: Double,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard let key = requireUnlockedKey(generation: generation, reject: reject),
+              let engine = signalEngine else {
+            return
+        }
+        let isMax = liveOnly || isMaximumRoute(routeId)
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let replayKey = "\(routeId):\(deliveryId)"
+        if isMax {
+            if !volatileReplayIds.insert(replayKey).inserted {
+                resolve(["handled": false])
+                return
+            }
+        } else {
+            if database?.hasReplayMarker(marker: replayKey, nowMs: nowMs) == true {
+                resolve(["handled": false])
+                return
+            }
+            database?.recordReplayMarker(marker: replayKey, expiresAtMs: nowMs + 48 * 60 * 60_000)
+        }
+
+        do {
+            let dec = try engine.decryptIncoming(masterKey: key, routeId: routeId, envelopeBase64: payloadBase64)
+            if dec.kind == "receipt" {
+                let targetId = dec.targetDeliveryId ?? dec.bodyText
+                if let (handle, isVol) = deliveryToHandleMap[targetId] {
+                    if isVol {
+                        if var list = volatileMaxMessages[routeId],
+                           let idx = list.firstIndex(where: { $0.0.messageHandle == handle }) {
+                            let old = list[idx].0
+                            let updated = MessageRow(
+                                messageHandle: old.messageHandle,
+                                routeId: old.routeId,
+                                direction: old.direction,
+                                kind: old.kind,
+                                status: "delivered",
+                                sealedPayload: old.sealedPayload,
+                                viewOnceSeconds: old.viewOnceSeconds,
+                                consumed: old.consumed,
+                                createdAtMs: old.createdAtMs,
+                                expiresAtMs: old.expiresAtMs
+                            )
+                            list[idx] = (updated, list[idx].1)
+                            volatileMaxMessages[routeId] = list
+                        }
+                    } else {
+                        database?.updateMessageStatus(messageHandle: handle, newStatus: "delivered")
+                    }
+                }
+                resolve(["handled": true])
+                return
+            }
+
+            let handle = UUID().uuidString
+            let expMs = nowMs + (isMax ? 60_000 : 24 * 60 * 60_000)
+            let row: MessageRow
+            if isMax {
+                row = MessageRow(
+                    messageHandle: handle,
+                    routeId: routeId,
+                    direction: "in",
+                    kind: "text",
+                    status: "delivered",
+                    sealedPayload: Data(),
+                    viewOnceSeconds: 0,
+                    consumed: false,
+                    createdAtMs: nowMs,
+                    expiresAtMs: expMs
+                )
+                var list = volatileMaxMessages[routeId] ?? []
+                list.append((row, dec.bodyText))
+                volatileMaxMessages[routeId] = list
+            } else {
+                let sealed = try database?.seal(masterKey: key, plaintext: Data(dec.bodyText.utf8)) ?? Data()
+                row = MessageRow(
+                    messageHandle: handle,
+                    routeId: routeId,
+                    direction: "in",
+                    kind: "text",
+                    status: "delivered",
+                    sealedPayload: sealed,
+                    viewOnceSeconds: 0,
+                    consumed: false,
+                    createdAtMs: nowMs,
+                    expiresAtMs: expMs
+                )
+                database?.insertMessage(row)
+            }
+
+            var out: [String: Any] = [
+                "handled": true,
+                "message": messageRowToDict(row, ephemeralLabel: dec.bodyText),
+                "receiptForDeliveryId": deliveryId,
+            ]
+            if let caps = engine.loadRouteCaps(masterKey: key, routeId: routeId) {
+                if !caps.peerWriteRouteId.isEmpty { out["peerWriteRouteId"] = caps.peerWriteRouteId }
+                if !caps.peerWriteCapability.isEmpty { out["peerWriteCapability"] = caps.peerWriteCapability }
+            }
+            resolve(out)
+        } catch {
+            reject("SIGNAL_DECRYPT_ERROR", error.localizedDescription, error)
+        }
+    }
+
+    @objc
+    public func getMuxSubscriptions(
+        _ generation: Double,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard let key = requireUnlockedKey(generation: generation, reject: reject),
+              let engine = signalEngine else {
+            return
+        }
+        let allCaps = engine.listAllRouteCaps(masterKey: key)
+        var subs: [[String: Any]] = []
+        for c in allCaps {
+            if c.readCapability.isEmpty { continue }
+            let isMax = c.mode == "maximum" || fsm.snapshot().mode == .maximum
+            let liveActive = !isMax || activeLiveRoutes.contains(c.routeId)
+            if isMax && !liveActive { continue }
+            subs.append([
+                "routeId": c.routeId,
+                "readCapability": c.readCapability,
+                "afterSeq": c.afterSeq,
+                "liveActive": liveActive,
+            ])
+        }
+        resolve(subs)
+    }
+
+    @objc
+    public func updateRouteCursor(
+        _ routeId: String,
+        afterSeq: Double,
+        generation: Double,
+        resolver resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        guard let key = requireUnlockedKey(generation: generation, reject: reject),
+              let engine = signalEngine else {
+            return
+        }
+        let newSeq = Int64(afterSeq)
+        if let caps = engine.loadRouteCaps(masterKey: key, routeId: routeId), newSeq > caps.afterSeq {
+            let updated = RouteCapConfig(
+                routeId: caps.routeId,
+                readCapability: caps.readCapability,
+                writeCapability: caps.writeCapability,
+                peerWriteRouteId: caps.peerWriteRouteId,
+                peerWriteCapability: caps.peerWriteCapability,
+                mode: caps.mode,
+                afterSeq: newSeq
+            )
+            try? engine.saveRouteCaps(masterKey: key, caps: updated)
+        }
+        resolve(nil)
     }
 
     @objc

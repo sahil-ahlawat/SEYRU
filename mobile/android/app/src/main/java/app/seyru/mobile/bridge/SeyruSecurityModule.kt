@@ -28,10 +28,15 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
 
     private val keystore = SeyruKeystoreManager(reactContext)
     private val database = SeyruDatabase(reactContext)
+    private val signalEngine = SeyruSignalEngine(database)
     private val handler = Handler(Looper.getMainLooper())
     private val activeCalls = ConcurrentHashMap<String, WritableMap>()
     private val activeRecordings = ConcurrentHashMap<String, String>()
     private val activeMediaViews = ConcurrentHashMap<String, ByteArray>()
+    private val volatileMaxMessages = ConcurrentHashMap<String, MutableList<Pair<MessageRow, String>>>()
+    private val volatileReplayIds = ConcurrentHashMap.newKeySet<String>()
+    private val deliveryToHandleMap = ConcurrentHashMap<String, Pair<String, Boolean>>()
+    private val activeLiveRoutes = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var transientMasterKey: ByteArray? = null
@@ -42,6 +47,11 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         onPurgeSensitiveState = {
             transientMasterKey?.fill(0)
             transientMasterKey = null
+            signalEngine.clearMemory()
+            volatileMaxMessages.clear()
+            volatileReplayIds.clear()
+            deliveryToHandleMap.clear()
+            activeLiveRoutes.clear()
             activeMediaViews.values.forEach { it.fill(0) }
             activeMediaViews.clear()
             cameraGuard.stop()
@@ -407,13 +417,27 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         promise.resolve(null)
     }
 
+    private fun isMaximumRoute(routeId: String): Boolean {
+        if (fsm.snapshot().mode == ProtectionMode.MAXIMUM) return true
+        return database.listContacts().any { it.routeId == routeId && it.strictestMode == "maximum" }
+    }
+
     @ReactMethod
     fun openConversation(routeId: String, generation: Double, promise: Promise) {
         val key = requireUnlockedMasterKey(generation, promise) ?: return
+        activeLiveRoutes.add(routeId)
+        val arr = Arguments.createArray()
+        if (isMaximumRoute(routeId)) {
+            val list = volatileMaxMessages[routeId].orEmpty()
+            for ((row, label) in list) {
+                arr.pushMap(messageRowToMap(row, label))
+            }
+            promise.resolve(arr)
+            return
+        }
         val now = System.currentTimeMillis()
         database.sweepExpired(now)
         val rows = database.listMessagesForRoute(routeId, now)
-        val arr = Arguments.createArray()
         for (row in rows) {
             val label = if (row.kind == "text") {
                 String(database.unsealBytes(key, row.sealedPayload, row.payloadIv), Charsets.UTF_8)
@@ -427,6 +451,8 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun closeConversation(routeId: String, promise: Promise) {
+        activeLiveRoutes.remove(routeId)
+        volatileMaxMessages.remove(routeId)
         database.clearReadIncomingForRoute(routeId)
         promise.resolve(null)
     }
@@ -439,8 +465,26 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             return
         }
         val now = System.currentTimeMillis()
-        val exp = now + 24 * 60 * 60_000L
+        val exp = now + if (isMaximumRoute(routeId)) 60_000L else 24 * 60 * 60_000L
         val handle = UUID.randomUUID().toString()
+        if (isMaximumRoute(routeId)) {
+            val row = MessageRow(
+                messageHandle = handle,
+                routeId = routeId,
+                direction = "out",
+                kind = "text",
+                status = "queued",
+                sealedPayload = ByteArray(0),
+                payloadIv = ByteArray(0),
+                viewOnceSeconds = 0,
+                consumed = false,
+                createdAtMs = now,
+                expiresAtMs = exp,
+            )
+            volatileMaxMessages.getOrPut(routeId) { mutableListOf() }.add(row to draftText)
+            promise.resolve(messageRowToMap(row, draftText))
+            return
+        }
         val (sealed, iv) = database.sealBytes(key, draftText.toByteArray(Charsets.UTF_8))
         val row = MessageRow(
             messageHandle = handle,
@@ -457,6 +501,299 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         )
         database.insertMessage(row)
         promise.resolve(messageRowToMap(row, draftText))
+    }
+
+    @ReactMethod
+    fun buildLocalPreKeyBundle(routeId: String, writeCapability: String, generation: Double, promise: Promise) {
+        val key = requireUnlockedMasterKey(generation, promise) ?: return
+        if (!SeyruCryptoProvider.isAuditedSignalLinked()) {
+            promise.reject("PROTOCOL_GATE_BLOCKED", "Audited Signal protocol library unavailable")
+            return
+        }
+        try {
+            promise.resolve(signalEngine.exportPreKeyBundleJson(key, routeId, writeCapability))
+        } catch (e: Exception) {
+            promise.reject("SIGNAL_BUNDLE_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun establishPeerSignalSession(
+        routeId: String,
+        readCapability: String,
+        writeCapability: String,
+        peerWriteRouteId: String,
+        peerWriteCapability: String,
+        bundleJson: String,
+        mode: String,
+        generation: Double,
+        promise: Promise,
+    ) {
+        val key = requireUnlockedMasterKey(generation, promise) ?: return
+        if (!SeyruCryptoProvider.isAuditedSignalLinked()) {
+            promise.reject("PROTOCOL_GATE_BLOCKED", "Audited Signal protocol library unavailable")
+            return
+        }
+        try {
+            val (safetyCode, verified) = signalEngine.establishPeerSession(
+                masterKey32 = key,
+                localRouteId = routeId,
+                peerWriteRouteId = peerWriteRouteId,
+                peerWriteCapability = peerWriteCapability,
+                bundleJson = bundleJson,
+                mode = mode,
+                readCapability = readCapability,
+                localWriteCapability = writeCapability,
+            )
+            promise.resolve(
+                Arguments.createMap().apply {
+                    putString("safetyCode", safetyCode)
+                    putBoolean("verified", verified)
+                },
+            )
+        } catch (e: Exception) {
+            promise.reject("SIGNAL_SESSION_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun prepareOutgoingSignalEnvelope(
+        routeId: String,
+        kind: String,
+        bodyText: String,
+        deliveryId: String,
+        generation: Double,
+        promise: Promise,
+    ) {
+        val key = requireUnlockedMasterKey(generation, promise) ?: return
+        if (!SeyruCryptoProvider.isAuditedSignalLinked()) {
+            promise.reject("PROTOCOL_GATE_BLOCKED", "Audited Signal protocol library unavailable")
+            return
+        }
+        val liveOnly = isMaximumRoute(routeId)
+        if (liveOnly && kind != "text" && kind != "receipt") {
+            promise.reject("UNSUPPORTED_LIVE_MEDIA", "Maximum mode allows ephemeral text only")
+            return
+        }
+        try {
+            val wire = signalEngine.encryptOutgoing(key, routeId, kind, bodyText, deliveryId)
+            val handle = UUID.randomUUID().toString()
+            val now = System.currentTimeMillis()
+            if (kind == "text") {
+                val exp = now + if (liveOnly) 60_000L else 24 * 60 * 60_000L
+                if (liveOnly) {
+                    val row = MessageRow(
+                        messageHandle = handle,
+                        routeId = routeId,
+                        direction = "out",
+                        kind = "text",
+                        status = "queued",
+                        sealedPayload = ByteArray(0),
+                        payloadIv = ByteArray(0),
+                        viewOnceSeconds = 0,
+                        consumed = false,
+                        createdAtMs = now,
+                        expiresAtMs = exp,
+                    )
+                    volatileMaxMessages.getOrPut(routeId) { mutableListOf() }.add(row to bodyText)
+                    deliveryToHandleMap[deliveryId] = handle to true
+                } else {
+                    val (sealed, iv) = database.sealBytes(key, bodyText.toByteArray(Charsets.UTF_8))
+                    val row = MessageRow(
+                        messageHandle = handle,
+                        routeId = routeId,
+                        direction = "out",
+                        kind = "text",
+                        status = "queued",
+                        sealedPayload = sealed,
+                        payloadIv = iv,
+                        viewOnceSeconds = 0,
+                        consumed = false,
+                        createdAtMs = now,
+                        expiresAtMs = exp,
+                    )
+                    database.insertMessage(row)
+                    deliveryToHandleMap[deliveryId] = handle to false
+                }
+            }
+            promise.resolve(
+                Arguments.createMap().apply {
+                    putString("routeId", wire.routeId)
+                    putString("peerRouteId", wire.peerRouteId)
+                    putString("writeCapability", wire.writeCapability)
+                    putString("envelopeBase64", wire.envelopeBase64)
+                    putInt("ciphertextType", wire.ciphertextType)
+                    putBoolean("liveOnly", liveOnly)
+                    putString("messageHandle", handle)
+                },
+            )
+        } catch (e: Exception) {
+            promise.reject("SIGNAL_ENCRYPT_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun markMessageSent(messageHandle: String, seq: Double, generation: Double, promise: Promise) {
+        val key = requireUnlockedMasterKey(generation, promise) ?: return
+        for ((_, list) in volatileMaxMessages) {
+            for (i in list.indices) {
+                if (list[i].first.messageHandle == messageHandle) {
+                    val updated = list[i].first.copy(status = "sent")
+                    list[i] = updated to list[i].second
+                    promise.resolve(messageRowToMap(updated, list[i].second))
+                    return
+                }
+            }
+        }
+        val row = database.getMessage(messageHandle)
+        if (row == null) {
+            promise.reject("UNKNOWN", "Message handle not found")
+            return
+        }
+        database.updateMessageStatus(messageHandle, "sent")
+        val updated = row.copy(status = "sent")
+        val label = if (updated.kind == "text") {
+            String(database.unsealBytes(key, updated.sealedPayload, updated.payloadIv), Charsets.UTF_8)
+        } else {
+            null
+        }
+        promise.resolve(messageRowToMap(updated, label))
+    }
+
+    @ReactMethod
+    fun receiveIncomingSignalEnvelope(
+        routeId: String,
+        seq: Double,
+        deliveryId: String,
+        payloadBase64: String,
+        liveOnly: Boolean,
+        generation: Double,
+        promise: Promise,
+    ) {
+        val key = requireUnlockedMasterKey(generation, promise) ?: return
+        if (!SeyruCryptoProvider.isAuditedSignalLinked()) {
+            promise.reject("PROTOCOL_GATE_BLOCKED", "Audited Signal protocol library unavailable")
+            return
+        }
+        val isMax = liveOnly || isMaximumRoute(routeId)
+        val now = System.currentTimeMillis()
+        val replayKey = "$routeId:$deliveryId"
+        val isDuplicate = if (isMax) {
+            !volatileReplayIds.add(replayKey)
+        } else {
+            if (database.hasReplayMarker(replayKey, now)) {
+                true
+            } else {
+                database.recordReplayMarker(replayKey, now + 48 * 60 * 60_000L)
+                false
+            }
+        }
+        if (isDuplicate) {
+            promise.resolve(Arguments.createMap().apply { putBoolean("handled", false) })
+            return
+        }
+        try {
+            val dec = signalEngine.decryptIncoming(key, routeId, payloadBase64)
+            val res = Arguments.createMap().apply { putBoolean("handled", true) }
+            if (dec.kind == "receipt") {
+                val targetId = dec.targetDeliveryId ?: dec.bodyText
+                val entry = deliveryToHandleMap[targetId]
+                if (entry != null) {
+                    val (handle, isVol) = entry
+                    if (isVol) {
+                        volatileMaxMessages[routeId]?.let { list ->
+                            for (i in list.indices) {
+                                if (list[i].first.messageHandle == handle) {
+                                    list[i] = list[i].first.copy(status = "delivered") to list[i].second
+                                }
+                            }
+                        }
+                    } else {
+                        database.updateMessageStatus(handle, "delivered")
+                    }
+                }
+                promise.resolve(res)
+                return
+            }
+
+            val handle = UUID.randomUUID().toString()
+            val exp = now + if (isMax) 60_000L else 24 * 60 * 60_000L
+            val row: MessageRow
+            if (isMax) {
+                row = MessageRow(
+                    messageHandle = handle,
+                    routeId = routeId,
+                    direction = "in",
+                    kind = "text",
+                    status = "delivered",
+                    sealedPayload = ByteArray(0),
+                    payloadIv = ByteArray(0),
+                    viewOnceSeconds = 0,
+                    consumed = false,
+                    createdAtMs = now,
+                    expiresAtMs = exp,
+                )
+                volatileMaxMessages.getOrPut(routeId) { mutableListOf() }.add(row to dec.bodyText)
+            } else {
+                val (sealed, iv) = database.sealBytes(key, dec.bodyText.toByteArray(Charsets.UTF_8))
+                row = MessageRow(
+                    messageHandle = handle,
+                    routeId = routeId,
+                    direction = "in",
+                    kind = "text",
+                    status = "delivered",
+                    sealedPayload = sealed,
+                    payloadIv = iv,
+                    viewOnceSeconds = 0,
+                    consumed = false,
+                    createdAtMs = now,
+                    expiresAtMs = exp,
+                )
+                database.insertMessage(row)
+            }
+            val caps = signalEngine.loadRouteCaps(key, routeId)
+            res.putMap("message", messageRowToMap(row, dec.bodyText))
+            res.putString("receiptForDeliveryId", deliveryId)
+            if (caps != null) {
+                if (caps.peerWriteRouteId.isNotBlank()) res.putString("peerWriteRouteId", caps.peerWriteRouteId)
+                if (caps.peerWriteCapability.isNotBlank()) res.putString("peerWriteCapability", caps.peerWriteCapability)
+            }
+            promise.resolve(res)
+        } catch (e: Exception) {
+            promise.reject("SIGNAL_DECRYPT_ERROR", e.message, e)
+        }
+    }
+
+    @ReactMethod
+    fun getMuxSubscriptions(generation: Double, promise: Promise) {
+        val key = requireUnlockedMasterKey(generation, promise) ?: return
+        val capsList = signalEngine.listAllRouteCaps(key)
+        val arr = Arguments.createArray()
+        for (c in capsList) {
+            if (c.readCapability.isBlank()) continue
+            val isMax = c.mode == "maximum" || fsm.snapshot().mode == ProtectionMode.MAXIMUM
+            val liveActive = !isMax || activeLiveRoutes.contains(c.routeId)
+            if (isMax && !liveActive) continue
+            arr.pushMap(
+                Arguments.createMap().apply {
+                    putString("routeId", c.routeId)
+                    putString("readCapability", c.readCapability)
+                    putDouble("afterSeq", c.afterSeq.toDouble())
+                    putBoolean("liveActive", liveActive)
+                },
+            )
+        }
+        promise.resolve(arr)
+    }
+
+    @ReactMethod
+    fun updateRouteCursor(routeId: String, afterSeq: Double, generation: Double, promise: Promise) {
+        val key = requireUnlockedMasterKey(generation, promise) ?: return
+        val caps = signalEngine.loadRouteCaps(key, routeId)
+        if (caps != null && afterSeq.toLong() > caps.afterSeq) {
+            signalEngine.saveRouteCaps(key, caps.copy(afterSeq = afterSeq.toLong()))
+        }
+        promise.resolve(null)
     }
 
     @ReactMethod

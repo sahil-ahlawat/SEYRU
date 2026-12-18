@@ -183,6 +183,56 @@ RCT_EXTERN_METHOD(endCall:(NSString *)callHandle
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
+RCT_EXTERN_METHOD(buildLocalPreKeyBundle:(NSString *)routeId
+                  writeCapability:(NSString *)writeCapability
+                  generation:(double)generation
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(establishPeerSignalSession:(NSString *)routeId
+                  readCapability:(NSString *)readCapability
+                  writeCapability:(NSString *)writeCapability
+                  peerWriteRouteId:(NSString *)peerWriteRouteId
+                  peerWriteCapability:(NSString *)peerWriteCapability
+                  bundleJson:(NSString *)bundleJson
+                  mode:(NSString *)mode
+                  generation:(double)generation
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(prepareOutgoingSignalEnvelope:(NSString *)routeId
+                  kind:(NSString *)kind
+                  bodyText:(NSString *)bodyText
+                  deliveryId:(NSString *)deliveryId
+                  generation:(double)generation
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(markMessageSent:(NSString *)messageHandle
+                  seq:(double)seq
+                  generation:(double)generation
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(receiveIncomingSignalEnvelope:(NSString *)routeId
+                  seq:(double)seq
+                  deliveryId:(NSString *)deliveryId
+                  payloadBase64:(NSString *)payloadBase64
+                  liveOnly:(BOOL)liveOnly
+                  generation:(double)generation
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(getMuxSubscriptions:(double)generation
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
+RCT_EXTERN_METHOD(updateRouteCursor:(NSString *)routeId
+                  afterSeq:(double)afterSeq
+                  generation:(double)generation
+                  resolver:(RCTPromiseResolveBlock)resolve
+                  rejecter:(RCTPromiseRejectBlock)reject)
+
 RCT_EXTERN_METHOD(eraseIdentity:(double)timeoutMs
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)

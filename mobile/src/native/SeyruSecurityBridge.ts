@@ -34,6 +34,56 @@ export interface SeyruNativeModuleSpec {
   closeConversation(routeId: string): Promise<void>;
   sendEncryptedText(routeId: string, draftText: string, generation: number): Promise<OpaqueMessageHandle>;
   retryEncryptedMessage(messageHandle: string, generation: number): Promise<OpaqueMessageHandle>;
+  buildLocalPreKeyBundle(routeId: string, writeCapability: string, generation: number): Promise<string>;
+  establishPeerSignalSession(
+    routeId: string,
+    readCapability: string,
+    writeCapability: string,
+    peerWriteRouteId: string,
+    peerWriteCapability: string,
+    bundleJson: string,
+    mode: ProtectionMode,
+    generation: number,
+  ): Promise<{ safetyCode: string; verified: boolean }>;
+  prepareOutgoingSignalEnvelope(
+    routeId: string,
+    kind: 'text' | 'receipt',
+    bodyText: string,
+    deliveryId: string,
+    generation: number,
+  ): Promise<{
+    routeId: string;
+    peerRouteId: string;
+    writeCapability: string;
+    envelopeBase64: string;
+    ciphertextType: number;
+    liveOnly: boolean;
+    messageHandle: string;
+  }>;
+  markMessageSent(messageHandle: string, seq: number, generation: number): Promise<OpaqueMessageHandle>;
+  receiveIncomingSignalEnvelope(
+    routeId: string,
+    seq: number,
+    deliveryId: string,
+    payloadBase64: string,
+    liveOnly: boolean,
+    generation: number,
+  ): Promise<{
+    handled: boolean;
+    message?: OpaqueMessageHandle;
+    receiptForDeliveryId?: string;
+    peerWriteRouteId?: string;
+    peerWriteCapability?: string;
+  }>;
+  getMuxSubscriptions(generation: number): Promise<
+    Array<{
+      routeId: string;
+      readCapability: string;
+      afterSeq: number;
+      liveActive: boolean;
+    }>
+  >;
+  updateRouteCursor(routeId: string, afterSeq: number, generation: number): Promise<void>;
   captureAndSendMedia(
     routeId: string,
     kind: 'photo' | 'video' | 'picker' | 'voice',
@@ -251,6 +301,114 @@ export class SeyruSecurityBridge {
   ): Promise<OpaqueMessageHandle> {
     this.assertValidGeneration(generation);
     return this.requireModule().retryEncryptedMessage(messageHandle, generation);
+  }
+
+  async buildLocalPreKeyBundle(
+    routeId: string,
+    writeCapability: string,
+    generation: number,
+  ): Promise<string> {
+    this.assertValidGeneration(generation);
+    return this.requireModule().buildLocalPreKeyBundle(routeId, writeCapability, generation);
+  }
+
+  async establishPeerSignalSession(
+    routeId: string,
+    readCapability: string,
+    writeCapability: string,
+    peerWriteRouteId: string,
+    peerWriteCapability: string,
+    bundleJson: string,
+    mode: ProtectionMode,
+    generation: number,
+  ): Promise<{ safetyCode: string; verified: boolean }> {
+    this.assertValidGeneration(generation);
+    return this.requireModule().establishPeerSignalSession(
+      routeId,
+      readCapability,
+      writeCapability,
+      peerWriteRouteId,
+      peerWriteCapability,
+      bundleJson,
+      mode,
+      generation,
+    );
+  }
+
+  async prepareOutgoingSignalEnvelope(
+    routeId: string,
+    kind: 'text' | 'receipt',
+    bodyText: string,
+    deliveryId: string,
+    generation: number,
+  ): Promise<{
+    routeId: string;
+    peerRouteId: string;
+    writeCapability: string;
+    envelopeBase64: string;
+    ciphertextType: number;
+    liveOnly: boolean;
+    messageHandle: string;
+  }> {
+    this.assertValidGeneration(generation);
+    return this.requireModule().prepareOutgoingSignalEnvelope(
+      routeId,
+      kind,
+      bodyText,
+      deliveryId,
+      generation,
+    );
+  }
+
+  async markMessageSent(
+    messageHandle: string,
+    seq: number,
+    generation: number,
+  ): Promise<OpaqueMessageHandle> {
+    this.assertValidGeneration(generation);
+    return this.requireModule().markMessageSent(messageHandle, seq, generation);
+  }
+
+  async receiveIncomingSignalEnvelope(
+    routeId: string,
+    seq: number,
+    deliveryId: string,
+    payloadBase64: string,
+    liveOnly: boolean,
+    generation: number,
+  ): Promise<{
+    handled: boolean;
+    message?: OpaqueMessageHandle;
+    receiptForDeliveryId?: string;
+    peerWriteRouteId?: string;
+    peerWriteCapability?: string;
+  }> {
+    this.assertValidGeneration(generation);
+    return this.requireModule().receiveIncomingSignalEnvelope(
+      routeId,
+      seq,
+      deliveryId,
+      payloadBase64,
+      liveOnly,
+      generation,
+    );
+  }
+
+  async getMuxSubscriptions(generation: number): Promise<
+    Array<{
+      routeId: string;
+      readCapability: string;
+      afterSeq: number;
+      liveActive: boolean;
+    }>
+  > {
+    this.assertValidGeneration(generation);
+    return this.requireModule().getMuxSubscriptions(generation);
+  }
+
+  async updateRouteCursor(routeId: string, afterSeq: number, generation: number): Promise<void> {
+    this.assertValidGeneration(generation);
+    return this.requireModule().updateRouteCursor(routeId, afterSeq, generation);
   }
 
   async captureAndSendMedia(

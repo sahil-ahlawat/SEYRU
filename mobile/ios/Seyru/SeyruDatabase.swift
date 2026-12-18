@@ -100,6 +100,14 @@ public final class SeyruDatabase {
             agreed_mode TEXT NOT NULL,
             expires_at_ms INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS replay_markers (
+            marker TEXT PRIMARY KEY,
+            expires_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS signal_state (
+            state_key TEXT PRIMARY KEY,
+            sealed_blob BLOB NOT NULL
+        );
         """)
     }
 
@@ -107,6 +115,7 @@ public final class SeyruDatabase {
         queue.sync {
             try? exec("DELETE FROM messages WHERE expires_at_ms <= \(nowMs);")
             try? exec("DELETE FROM invites WHERE expires_at_ms <= \(nowMs);")
+            try? exec("DELETE FROM replay_markers WHERE expires_at_ms <= \(nowMs);")
         }
     }
 
@@ -403,9 +412,108 @@ public final class SeyruDatabase {
         }
     }
 
+    public func updateMessageStatus(messageHandle: String, newStatus: String) {
+        queue.sync {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "UPDATE messages SET status = ? WHERE message_handle = ?;", -1, &stmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(stmt, 1, (newStatus as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_bind_text(stmt, 2, (messageHandle as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
+        }
+    }
+
+    public func hasReplayMarker(marker: String, nowMs: Int64) -> Bool {
+        return queue.sync {
+            var stmt: OpaquePointer?
+            var found = false
+            if sqlite3_prepare_v2(db, "SELECT 1 FROM replay_markers WHERE marker = ? AND expires_at_ms > ?;", -1, &stmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(stmt, 1, (marker as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 2, nowMs)
+                found = sqlite3_step(stmt) == SQLITE_ROW
+            }
+            sqlite3_finalize(stmt)
+            return found
+        }
+    }
+
+    public func recordReplayMarker(marker: String, expiresAtMs: Int64) {
+        queue.sync {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO replay_markers(marker, expires_at_ms) VALUES(?, ?);", -1, &stmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(stmt, 1, (marker as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_bind_int64(stmt, 2, expiresAtMs)
+                sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
+        }
+    }
+
+    public func putSealedSignalState(masterKey: Data, stateKey: String, plaintext: Data) throws {
+        let sealed = try seal(masterKey: masterKey, plaintext: plaintext)
+        queue.sync {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "INSERT OR REPLACE INTO signal_state(state_key, sealed_blob) VALUES(?, ?);", -1, &stmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(stmt, 1, (stateKey as NSString).utf8String, -1, sqliteTransient)
+                _ = sealed.withUnsafeBytes { ptr in
+                    sqlite3_bind_blob(stmt, 2, ptr.baseAddress, Int32(sealed.count), sqliteTransient)
+                }
+                sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
+        }
+    }
+
+    public func getUnsealedSignalState(masterKey: Data, stateKey: String) throws -> Data? {
+        var sealedData: Data?
+        queue.sync {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "SELECT sealed_blob FROM signal_state WHERE state_key = ?;", -1, &stmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(stmt, 1, (stateKey as NSString).utf8String, -1, sqliteTransient)
+                if sqlite3_step(stmt) == SQLITE_ROW {
+                    let ptr = sqlite3_column_blob(stmt, 0)
+                    let len = Int(sqlite3_column_bytes(stmt, 0))
+                    sealedData = ptr.map { Data(bytes: $0, count: len) }
+                }
+            }
+            sqlite3_finalize(stmt)
+        }
+        guard let boxData = sealedData else { return nil }
+        return try unseal(masterKey: masterKey, combined: boxData)
+    }
+
+    public func deleteSignalStates(prefix: String) {
+        queue.sync {
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "DELETE FROM signal_state WHERE state_key LIKE ?;", -1, &stmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(stmt, 1, ((prefix + "%") as NSString).utf8String, -1, sqliteTransient)
+                sqlite3_step(stmt)
+            }
+            sqlite3_finalize(stmt)
+        }
+    }
+
+    public func listSealedSignalKeys(prefix: String) -> [String] {
+        return queue.sync {
+            var out: [String] = []
+            var stmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "SELECT state_key FROM signal_state WHERE state_key LIKE ?;", -1, &stmt, nil) == SQLITE_OK {
+                sqlite3_bind_text(stmt, 1, ((prefix + "%") as NSString).utf8String, -1, sqliteTransient)
+                while sqlite3_step(stmt) == SQLITE_ROW {
+                    if let cstr = sqlite3_column_text(stmt, 0) {
+                        out.append(String(cString: cstr))
+                    }
+                }
+            }
+            sqlite3_finalize(stmt)
+            return out
+        }
+    }
+
     public func wipeAll() {
         queue.sync {
-            try? exec("DELETE FROM messages; DELETE FROM invites; DELETE FROM contacts;")
+            try? exec("DELETE FROM messages; DELETE FROM invites; DELETE FROM contacts; DELETE FROM replay_markers; DELETE FROM signal_state;")
         }
     }
 }

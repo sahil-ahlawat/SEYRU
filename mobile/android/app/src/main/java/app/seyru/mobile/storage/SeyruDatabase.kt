@@ -40,7 +40,7 @@ data class MessageRow(
  * Stores ciphertext payloads wrapped with the biometric-released master key.
  * Enforces atomic unread-to-transient read transition and 24-hour expiry sweep.
  */
-class SeyruDatabase(context: Context) : SQLiteOpenHelper(context, "seyru_local.db", null, 2) {
+class SeyruDatabase(context: Context) : SQLiteOpenHelper(context, "seyru_local.db", null, 3) {
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.enableWriteAheadLogging()
@@ -102,6 +102,15 @@ class SeyruDatabase(context: Context) : SQLiteOpenHelper(context, "seyru_local.d
             );
             """.trimIndent(),
         )
+        db.execSQL(
+            """
+            CREATE TABLE signal_state (
+                state_key TEXT PRIMARY KEY,
+                sealed_blob BLOB NOT NULL,
+                iv BLOB NOT NULL
+            );
+            """.trimIndent(),
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -116,6 +125,17 @@ class SeyruDatabase(context: Context) : SQLiteOpenHelper(context, "seyru_local.d
                     safety_code TEXT NOT NULL,
                     agreed_mode TEXT NOT NULL,
                     expires_at_ms INTEGER NOT NULL
+                );
+                """.trimIndent(),
+            )
+        }
+        if (oldVersion < 3) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS signal_state (
+                    state_key TEXT PRIMARY KEY,
+                    sealed_blob BLOB NOT NULL,
+                    iv BLOB NOT NULL
                 );
                 """.trimIndent(),
             )
@@ -356,6 +376,63 @@ class SeyruDatabase(context: Context) : SQLiteOpenHelper(context, "seyru_local.d
         return cipher.doFinal(ciphertext)
     }
 
+    fun updateMessageStatus(messageHandle: String, newStatus: String) {
+        val cv = ContentValues().apply { put("status", newStatus) }
+        writableDatabase.update("messages", cv, "message_handle = ?", arrayOf(messageHandle))
+    }
+
+    fun hasReplayMarker(marker: String, nowMs: Long): Boolean {
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM replay_markers WHERE marker = ? AND expires_at_ms > ?",
+            arrayOf(marker, nowMs.toString()),
+        ).use { cur -> return cur.moveToFirst() }
+    }
+
+    fun recordReplayMarker(marker: String, expiresAtMs: Long) {
+        val cv = ContentValues().apply {
+            put("marker", marker)
+            put("expires_at_ms", expiresAtMs)
+        }
+        writableDatabase.insertWithOnConflict("replay_markers", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun putSealedSignalState(masterKey32: ByteArray, stateKey: String, plaintext: ByteArray) {
+        val (sealed, iv) = sealBytes(masterKey32, plaintext)
+        val cv = ContentValues().apply {
+            put("state_key", stateKey)
+            put("sealed_blob", sealed)
+            put("iv", iv)
+        }
+        writableDatabase.insertWithOnConflict("signal_state", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getUnsealedSignalState(masterKey32: ByteArray, stateKey: String): ByteArray? {
+        readableDatabase.rawQuery(
+            "SELECT sealed_blob, iv FROM signal_state WHERE state_key = ?",
+            arrayOf(stateKey),
+        ).use { cur ->
+            if (!cur.moveToFirst()) return null
+            return unsealBytes(masterKey32, cur.getBlob(0), cur.getBlob(1))
+        }
+    }
+
+    fun deleteSignalStatesByPrefix(prefix: String) {
+        writableDatabase.delete("signal_state", "state_key LIKE ?", arrayOf("$prefix%"))
+    }
+
+    fun listSealedSignalKeysByPrefix(prefix: String): List<String> {
+        val out = mutableListOf<String>()
+        readableDatabase.rawQuery(
+            "SELECT state_key FROM signal_state WHERE state_key LIKE ?",
+            arrayOf("$prefix%"),
+        ).use { cur ->
+            while (cur.moveToNext()) {
+                out.add(cur.getString(0))
+            }
+        }
+        return out
+    }
+
     fun wipeAll() {
         val db = writableDatabase
         db.beginTransaction()
@@ -364,6 +441,7 @@ class SeyruDatabase(context: Context) : SQLiteOpenHelper(context, "seyru_local.d
             db.delete("invites", null, null)
             db.delete("contacts", null, null)
             db.delete("replay_markers", null, null)
+            db.delete("signal_state", null, null)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()

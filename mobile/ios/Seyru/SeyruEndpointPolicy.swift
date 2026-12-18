@@ -18,6 +18,7 @@ public enum SeyruEndpointPolicy {
         "/v1/challenges",
         "/v1/invites",
         "/v1/envelopes",
+        "/v1/mux",
         "/v1/stream",
         "/v1/acks",
         "/v1/blobs",

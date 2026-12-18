@@ -34,4 +34,28 @@ final class SeyruViewerGuardFSMTests: XCTestCase {
         XCTAssertEqual(fsm.snapshot().state, .locked)
         XCTAssertEqual(fsm.snapshot().lastReason, .staleFrame)
     }
+
+    func testEnforcesMaximum60SecondWindow() {
+        var now: TimeInterval = 100.0
+        let fsm = SeyruViewerGuardFSM(clockSeconds: { now })
+        fsm.setMode(.maximum)
+        let gen = fsm.beginBiometricAuth()
+        XCTAssertTrue(fsm.onBiometricSuccess(callbackGeneration: gen))
+        fsm.onFaceCountSample(callbackGeneration: gen, faceCount: 1)
+        fsm.onFaceCountSample(callbackGeneration: gen, faceCount: 1)
+        XCTAssertEqual(fsm.snapshot().state, .visible)
+
+        for _ in 1..<240 {
+            now += 0.250
+            fsm.onFaceCountSample(callbackGeneration: gen, faceCount: 1)
+            fsm.tickWatchdog()
+            XCTAssertEqual(fsm.snapshot().state, .visible)
+        }
+
+        now += 0.250
+        fsm.onFaceCountSample(callbackGeneration: gen, faceCount: 1)
+        fsm.tickWatchdog()
+        XCTAssertEqual(fsm.snapshot().state, .locked)
+        XCTAssertEqual(fsm.snapshot().lastReason, .sessionTimeout)
+    }
 }

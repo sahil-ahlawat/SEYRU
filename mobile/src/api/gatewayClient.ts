@@ -36,6 +36,7 @@ export class SeyruGatewayClient {
       platform: 'android_play_integrity' | 'ios_app_attest';
       appId: string;
       nonce: string;
+      keyId?: string;
       token: string;
       popSignature: string;
     },

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Certbot --deploy-hook for coturn VM (copies renewed certs with restrictive ownership and reloads coturn).
 set -euo pipefail
-DOMAIN="coturn.varjiis.com"
-SRC="/etc/letsencrypt/live/${DOMAIN}"
+DOMAIN="${1:-coturn.varjiis.com}"
+SRC="${RENEWED_LINEAGE:-/etc/letsencrypt/live/${DOMAIN}}"
 DST="/etc/coturn/certs"
 
 install -d -m 0750 -o root -g turnserver "$DST"

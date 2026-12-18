@@ -5,10 +5,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,12 +26,17 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/sahil-ahlawat/SEYRU/server/internal/api"
+	"github.com/sahil-ahlawat/SEYRU/server/internal/attestation"
 	"github.com/sahil-ahlawat/SEYRU/server/internal/blob"
 	"github.com/sahil-ahlawat/SEYRU/server/internal/config"
 	"github.com/sahil-ahlawat/SEYRU/server/internal/push"
 	"github.com/sahil-ahlawat/SEYRU/server/internal/store"
 	"github.com/sahil-ahlawat/SEYRU/server/migrations"
 )
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 type testEnv struct {
 	srv      *api.Server
@@ -566,15 +574,15 @@ func TestAttestationFailClosedAndEnforcedPoP(t *testing.T) {
 		t.Fatalf("expected 503 in health_only mode, got %d", resp.StatusCode)
 	}
 
-	// 2. enforced mode validates single-use challenge + appId + PoP signature
-	cfgEnf := config.LoadFromEnv()
-	cfgEnf.AttestationMode = "enforced"
-	cfgEnf.AttestationProviderKey = "test-provider-verifier-key"
-	srvEnf := api.NewServer(cfgEnf, st, bs, &push.NoopRecordingDispatcher{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	tsEnf := httptest.NewServer(srvEnf.PublicRouter())
-	defer tsEnf.Close()
+	// 2. enforced mode WITHOUT real provider JSON fails closed with 503 (dummy token strings rejected)
+	cfgDummy := config.LoadFromEnv()
+	cfgDummy.AttestationMode = "enforced"
+	cfgDummy.AttestationProviderKey = "dummy-non-json-key"
+	srvDummy := api.NewServer(cfgDummy, st, bs, &push.NoopRecordingDispatcher{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	tsDummy := httptest.NewServer(srvDummy.PublicRouter())
+	defer tsDummy.Close()
 
-	resp, body := doJSON(t, http.MethodPost, tsEnf.URL+"/v1/attestation/challenge", "", nil)
+	resp, body := doJSON(t, http.MethodPost, tsDummy.URL+"/v1/attestation/challenge", "", nil)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("attestation challenge failed: %d", resp.StatusCode)
 	}
@@ -586,24 +594,7 @@ func TestAttestationFailClosedAndEnforcedPoP(t *testing.T) {
 	popMsg := fmt.Sprintf("seyru-attest-v1|%s|%s|%s", ch.Nonce, "app.seyru.mobile", pubB64)
 	popSig := base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(popMsg)))
 
-	// Wrong appId rejected
-	resp, _ = doJSON(t, http.MethodPost, tsEnf.URL+"/v1/routes", "", map[string]any{
-		"ownerPubKey": pubB64,
-		"mode":        "high",
-		"attestation": map[string]string{
-			"platform":     "android_play_integrity",
-			"appId":        "com.evil.clone",
-			"nonce":        ch.Nonce,
-			"token":        "integrity-verdict-token",
-			"popSignature": popSig,
-		},
-	})
-	if resp.StatusCode != http.StatusUnauthorized {
-		t.Fatalf("expected 401 for wrong appId, got %d", resp.StatusCode)
-	}
-
-	// Valid proof accepted once
-	resp, _ = doJSON(t, http.MethodPost, tsEnf.URL+"/v1/routes", "", map[string]any{
+	resp, _ = doJSON(t, http.MethodPost, tsDummy.URL+"/v1/routes", "", map[string]any{
 		"ownerPubKey": pubB64,
 		"mode":        "high",
 		"attestation": map[string]string{
@@ -612,6 +603,113 @@ func TestAttestationFailClosedAndEnforcedPoP(t *testing.T) {
 			"nonce":        ch.Nonce,
 			"token":        "integrity-verdict-token",
 			"popSignature": popSig,
+		},
+	})
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when enforced mode lacks real provider credentials, got %d", resp.StatusCode)
+	}
+
+	// 3. enforced mode WITH genuine Play Integrity verifier checks requestHash, PLAY_RECOGNIZED, MEETS_DEVICE_INTEGRITY, and single-use nonce
+	rsaKey, _ := rsa.GenerateKey(rand.Reader, 2048)
+	pkcs8, _ := x509.MarshalPKCS8PrivateKey(rsaKey)
+	pemStr := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: pkcs8}))
+
+	var ch2 struct {
+		Nonce string `json:"nonce"`
+	}
+	resp, body = doJSON(t, http.MethodPost, tsDummy.URL+"/v1/attestation/challenge", "", nil)
+	_ = json.Unmarshal(body, &ch2)
+
+	popMsg2 := fmt.Sprintf("seyru-attest-v1|%s|%s|%s", ch2.Nonce, "app.seyru.mobile", pubB64)
+	popSig2 := base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(popMsg2)))
+	msgSum2 := sha256.Sum256([]byte(popMsg2))
+	expectedHash2 := base64.RawURLEncoding.EncodeToString(msgSum2[:])
+
+	playSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tok-1", "expires_in": 3600})
+		case "/v1/app.seyru.mobile:decodeIntegrityToken":
+			var b struct {
+				IntegrityToken string `json:"integrity_token"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&b)
+			if b.IntegrityToken != "real-jwe-from-play" {
+				http.Error(w, "invalid", http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tokenPayloadExternal": map[string]any{
+					"requestDetails": map[string]any{
+						"requestPackageName": "app.seyru.mobile",
+						"timestampMillis":    fmt.Sprintf("%d", time.Now().UTC().UnixMilli()),
+						"requestHash":        expectedHash2,
+					},
+					"appIntegrity":    map[string]any{"appRecognitionVerdict": "PLAY_RECOGNIZED", "packageName": "app.seyru.mobile"},
+					"deviceIntegrity": map[string]any{"deviceRecognitionVerdict": []string{"MEETS_DEVICE_INTEGRITY"}},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer playSrv.Close()
+
+	cfgEnf := config.LoadFromEnv()
+	cfgEnf.AttestationMode = "enforced"
+	provJSON, _ := json.Marshal(attestation.ProviderConfig{
+		GoogleServiceAccountJSON: &attestation.GoogleServiceAccount{
+			ClientEmail: "attester@seyru.iam.gserviceaccount.com",
+			PrivateKey:  pemStr,
+			TokenURI:    playSrv.URL + "/token",
+		},
+		AndroidPackageName: "app.seyru.mobile",
+	})
+	cfgEnf.AttestationProviderKey = string(provJSON)
+	srvEnf := api.NewServer(cfgEnf, st, bs, &push.NoopRecordingDispatcher{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	playURL := playSrv.URL
+	testHTTP := &http.Client{
+		Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			cloned := req.Clone(req.Context())
+			cloned.URL.Scheme = "http"
+			cloned.URL.Host = strings.TrimPrefix(playURL, "http://")
+			return http.DefaultTransport.RoundTrip(cloned)
+		}),
+	}
+	realVerifier, err := attestation.NewVerifierWithHTTPClient("enforced", string(provJSON), testHTTP)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvEnf.SetAttestationVerifierForTest(realVerifier)
+	tsEnf := httptest.NewServer(srvEnf.PublicRouter())
+	defer tsEnf.Close()
+
+	// Wrong appId rejected before consuming valid nonce
+	resp, _ = doJSON(t, http.MethodPost, tsEnf.URL+"/v1/routes", "", map[string]any{
+		"ownerPubKey": pubB64,
+		"mode":        "high",
+		"attestation": map[string]string{
+			"platform":     "android_play_integrity",
+			"appId":        "com.evil.clone",
+			"nonce":        ch2.Nonce,
+			"token":        "real-jwe-from-play",
+			"popSignature": popSig2,
+		},
+	})
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong appId, got %d", resp.StatusCode)
+	}
+
+	// Valid genuine verdict accepted ONCE
+	resp, _ = doJSON(t, http.MethodPost, tsEnf.URL+"/v1/routes", "", map[string]any{
+		"ownerPubKey": pubB64,
+		"mode":        "high",
+		"attestation": map[string]string{
+			"platform":     "android_play_integrity",
+			"appId":        "app.seyru.mobile",
+			"nonce":        ch2.Nonce,
+			"token":        "real-jwe-from-play",
+			"popSignature": popSig2,
 		},
 	})
 	if resp.StatusCode != http.StatusCreated {
@@ -625,9 +723,9 @@ func TestAttestationFailClosedAndEnforcedPoP(t *testing.T) {
 		"attestation": map[string]string{
 			"platform":     "android_play_integrity",
 			"appId":        "app.seyru.mobile",
-			"nonce":        ch.Nonce,
-			"token":        "integrity-verdict-token",
-			"popSignature": popSig,
+			"nonce":        ch2.Nonce,
+			"token":        "real-jwe-from-play",
+			"popSignature": popSig2,
 		},
 	})
 	if resp.StatusCode != http.StatusUnauthorized {

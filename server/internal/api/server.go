@@ -28,12 +28,13 @@ import (
 )
 
 type Server struct {
-	cfg     config.Config
-	store   *store.SQLiteStore
-	blobs   *blob.LocalBlobStore
-	push    push.Dispatcher
-	metrics *metrics.AggregateMetrics
-	logger  *slog.Logger
+	cfg      config.Config
+	store    *store.SQLiteStore
+	blobs    *blob.LocalBlobStore
+	push     push.Dispatcher
+	metrics  *metrics.AggregateMetrics
+	logger   *slog.Logger
+	verifier *attestation.Verifier
 
 	subsMu sync.Mutex
 	subs   map[string]map[chan store.Envelope]struct{}
@@ -46,14 +47,19 @@ func NewServer(
 	pushDisp push.Dispatcher,
 	logger *slog.Logger,
 ) *Server {
+	verifier, err := attestation.NewVerifier(cfg.AttestationMode, cfg.AttestationProviderKey)
+	if err != nil && logger != nil {
+		logger.Warn("attestation_verifier_init_warning", "err", err.Error())
+	}
 	return &Server{
-		cfg:     cfg,
-		store:   st,
-		blobs:   blobs,
-		push:    pushDisp,
-		metrics: &metrics.AggregateMetrics{},
-		logger:  logger,
-		subs:    make(map[string]map[chan store.Envelope]struct{}),
+		cfg:      cfg,
+		store:    st,
+		blobs:    blobs,
+		push:     pushDisp,
+		metrics:  &metrics.AggregateMetrics{},
+		logger:   logger,
+		verifier: verifier,
+		subs:     make(map[string]map[chan store.Envelope]struct{}),
 	}
 }
 
@@ -176,32 +182,41 @@ func (s *Server) handleCreateRoute(w http.ResponseWriter, r *http.Request) {
 		Mode        string             `json:"mode"`
 		Attestation *attestation.Proof `json:"attestation"`
 	}
-	if !readBoundedJSON(w, r, 8192, &req) {
+	if !readBoundedJSON(w, r, 32768, &req) {
 		return
 	}
 	if req.OwnerPubKey == "" {
 		writeErr(w, http.StatusBadRequest, "missing_owner_pubkey")
 		return
 	}
-	if err := attestation.VerifyProof(s.cfg.AttestationMode, s.cfg.AttestationProviderKey, req.OwnerPubKey, req.Attestation); err != nil {
-		if errors.Is(err, attestation.ErrAttestationUnconfigured) {
-			writeErr(w, http.StatusServiceUnavailable, "attestation_unconfigured")
-			return
-		}
-		writeErr(w, http.StatusUnauthorized, "attestation_failed")
-		return
-	}
-	if s.cfg.AttestationMode == attestation.ModeEnforced && req.Attestation != nil {
-		if err := s.store.ConsumeAttestationChallenge(r.Context(), req.Attestation.Nonce, now); err != nil {
-			writeErr(w, http.StatusUnauthorized, "attestation_challenge_invalid")
-			return
-		}
-	}
 	if req.Mode == "" {
 		req.Mode = "high"
 	}
 	if req.Mode != "standard" && req.Mode != "high" && req.Mode != "maximum" {
 		writeErr(w, http.StatusBadRequest, "invalid_mode")
+		return
+	}
+	if s.verifier == nil {
+		writeErr(w, http.StatusServiceUnavailable, "attestation_unconfigured")
+		return
+	}
+	if s.cfg.AttestationMode == attestation.ModeEnforced {
+		if err := attestation.ValidateProofBinding(req.OwnerPubKey, req.Attestation); err != nil {
+			writeErr(w, http.StatusUnauthorized, "attestation_failed")
+			return
+		}
+		// Consume single-use server-issued challenge only after binding & PoP verify.
+		if err := s.store.ConsumeAttestationChallenge(r.Context(), req.Attestation.Nonce, now); err != nil {
+			writeErr(w, http.StatusUnauthorized, "attestation_challenge_invalid")
+			return
+		}
+	}
+	if err := s.verifier.VerifyProof(r.Context(), req.OwnerPubKey, req.Attestation); err != nil {
+		if errors.Is(err, attestation.ErrAttestationUnconfigured) {
+			writeErr(w, http.StatusServiceUnavailable, "attestation_unconfigured")
+			return
+		}
+		writeErr(w, http.StatusUnauthorized, "attestation_failed")
 		return
 	}
 

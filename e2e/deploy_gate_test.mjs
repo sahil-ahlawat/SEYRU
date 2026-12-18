@@ -112,3 +112,22 @@ test('deploy.yml uses exclusively the five authorized secrets and zero vars/envi
     assert.ok(allowed.has(s), `Unexpected secret referenced: ${s}`);
   }
 });
+
+test('bootstrap.sh, nginx config, and verify.sh enforce ACME webroot order, SSH safety, and pre/post sequencing', () => {
+  const boot = fs.readFileSync(path.join(repoRoot, 'scripts', 'oci', 'bootstrap.sh'), 'utf8');
+  assert.ok(boot.includes('EXISTING_API_TURN'), 'Must reconcile existing API TURN secret');
+  assert.ok(boot.includes('EXISTING_TURN_VM'), 'Must reconcile existing TURN VM secret');
+  assert.ok(boot.includes('10-seyru-hardening.conf'), 'Must win OpenSSH first-match precedence');
+  assert.ok(boot.includes('SSH_RULE_ADDED'), 'Must guard against UFW SSH lockout');
+  assert.ok(boot.includes('-o seyru -g seyru /var/lib/seyru'), 'Must grant seyru write access to DB/blob dir');
+
+  const acmeIdx = boot.indexOf('seyru-acme-bootstrap.conf');
+  const certIdx = boot.indexOf('certbot certonly --webroot');
+  assert.ok(acmeIdx > 0 && certIdx > acmeIdx, 'Nginx ACME webroot must be configured before certbot');
+
+  const ngx = fs.readFileSync(path.join(repoRoot, 'infra', 'oci', 'nginx', 'seyruu-api.conf'), 'utf8');
+  assert.equal(ngx.includes('ssl_reject_handshake'), false, 'Avoid Nginx >=1.19.4-only directive for Ubuntu LTS');
+
+  const ver = fs.readFileSync(path.join(repoRoot, 'scripts', 'oci', 'verify.sh'), 'utf8');
+  assert.ok(ver.includes('--pre-deploy') && ver.includes('--post-deploy'));
+});

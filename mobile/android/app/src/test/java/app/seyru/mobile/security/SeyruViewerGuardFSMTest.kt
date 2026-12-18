@@ -61,7 +61,16 @@ class SeyruViewerGuardFSMTest {
         fsm.onFaceCountSample(gen, 1)
         assertEquals(GuardState.VISIBLE, fsm.snapshot().state)
 
-        nowMs += 60_000L
+        // Advance 60s in 250ms increments while feeding fresh single-face frames (<400ms watchdog)
+        for (step in 1 until 240) {
+            nowMs += 250L
+            fsm.onFaceCountSample(gen, 1)
+            fsm.tickWatchdog()
+            assertEquals("Expected visible at step $step", GuardState.VISIBLE, fsm.snapshot().state)
+        }
+
+        nowMs += 250L
+        fsm.onFaceCountSample(gen, 1)
         fsm.tickWatchdog()
         assertEquals(GuardState.LOCKED, fsm.snapshot().state)
         assertEquals(GuardLossReason.SESSION_TIMEOUT, fsm.snapshot().lastReason)

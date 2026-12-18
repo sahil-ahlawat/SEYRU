@@ -12,7 +12,7 @@ class AppDelegate: RCTAppDelegate {
         self.initialProps = [:]
         callKitManager.registerVoipPush()
         let ok = super.application(application, didFinishLaunchingWithOptions: launchOptions)
-        if let rootView = self.window?.rootViewController?.view {
+        if let rootView = self.window.rootViewController?.view {
             SceneDelegate.installCover(on: rootView)
         }
         return ok

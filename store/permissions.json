@@ -1,0 +1,8 @@
+{
+ "NSFaceIDUsageDescription":"Use Face ID to unlock your Seyru conversations on this device.",
+ "NSCameraUsageDescription":"Scan contact invitations, take photos, make video calls or check for another viewer when viewer guard is on.",
+ "NSMicrophoneUsageDescription":"Record voice notes and send your voice during calls and video recordings.",
+ "notificationPrompt":"Allow alerts for new activity and calls. Alerts hide names and message text.",
+ "guardDisclosure":"Viewer guard uses the front camera while you view protected screens. It counts visible faces on this device without saving or uploading those checks. It cannot verify who is looking. You can turn it off in Privacy after unlocking.",
+ "videoDisclosure":"When your camera is on during a video call, the other person receives your video. Viewer guard checks stay on this device."
+}

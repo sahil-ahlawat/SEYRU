@@ -1,0 +1,12 @@
+Data,Processing to confirm,Retention target,Check Apple and Google classifications,Owner verification
+Device and route keys,Private local and scoped public at relay,Until erase or inactivity,Identifiers and app functionality,OPEN
+Message bodies,Local cleartext and E2EE transport,Read exit or 24h unread maximum,Messages and encrypted processing,OPEN
+Photos clips voice,Encrypted temporary delivery,Download acknowledgment or 24h,Photos videos audio and files,OPEN
+Camera guard frames,Device memory only,Discard after local inference,Local processing and camera disclosure,OPEN
+Biometric operations,OS key authorization only,No biometric template access,Sensitive data review,OPEN
+Call media,Encrypted WebRTC and relay,No application recording,Audio video communications and IP,OPEN
+Push token,APNs FCM and gateway,Rotate and expire,Identifiers providers and purposes,OPEN
+IP and timing,Network routing and abuse controls,Verify service and vendor logs,Coarse location inference and diagnostics,OPEN
+Abuse report,User-selected readable evidence,Owner policy required,User content contact details safety,OPEN
+Support contact,Operator and mail provider,Owner policy required,Contact info and user content,OPEN
+SDK inventory,Audit direct and transitive dependencies,Vendor-specific,Sharing tracking retention and consent,OPEN

@@ -1,0 +1,20 @@
+{
+  "locale": "en-US",
+  "apple": {
+    "name": "Seyru – Private Messenger",
+    "subtitle": "Just between us.",
+    "keywords": "chat,voice,video,calls,invite,qr,ephemeral,disappearing,messages,photo,biometric,screen",
+    "promotional": "Choose who can reach you. Connect by QR, share a moment once and use viewer guard to hide conversations when you step away.",
+    "category": "Social Networking",
+    "price": "Free",
+    "version": "1.0.0"
+  },
+  "play": {
+    "title": "Seyru – Private Messenger",
+    "short": "Invite-only chats, disappearing photos and private voice and video calls.",
+    "category": "Communication",
+    "price": "Free"
+  },
+  "description": "Just between us.\n\nSeyru is a one-to-one messenger for people you already know. Set up an identity on your device without entering a phone number or email. Scan an invitation and verify the person you are connecting with.\n\nShare a message, a voice note, a photo or a short video. Start a voice or video call from your conversation. Messages and calls use end-to-end encryption.\n\nChoose how your screen behaves\nUnlock conversations with your device biometrics. On supported devices, optional viewer guard uses the front camera to hide chats if it stops detecting a face or detects another one. The check runs on your device. It cannot identify every viewer or prevent someone from photographing the screen.\n\nKeep a shorter history\nRead messages clear when you leave. By default, unread messages expire within 24 hours. Open view-once media when you are ready. A recipient may still keep a copy outside Seyru.\n\nStay in control\nBlock a contact, choose what to include in a report or erase your local identity from Settings. There is no cloud chat backup. If you lose your device or erase its keys, you will need to reconnect with your contacts.\n\nSupported device biometrics are required. Calls and delivery require an internet connection. Camera, microphone and notification access depend on the features you choose.",
+  "firstRelease": "First release of Seyru with QR invitations, one-to-one chat, view-once media, viewer guard and voice and video calls."
+}

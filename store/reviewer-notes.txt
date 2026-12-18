@@ -1,0 +1,9 @@
+Seyru is an invitation-only messenger. No phone, email or password login is needed. A device with enrolled biometrics is required. Please use two compatible devices. For single-device review use {{REVIEW_PEER_INSTRUCTIONS}}. Support is available via {{REVIEW_CONTACT}} during {{COVERAGE}}.
+
+1. Open the app, review privacy and terms and set up each device. Choose Standard for chat without camera monitoring, or High to test viewer guard. Unlock with a registered biometric.
+2. Select Add by QR on both devices. Show a code on one and scan it on the other. Confirm the same verification information on both devices and name the contacts locally.
+3. Open a conversation. Send a text, a voice note and a view-once test photo. Open the photo, then return to the inbox. Reopen the conversation to confirm read content has cleared.
+4. Start a voice call and accept on the second device. Enable video with consent and end the call.
+5. In Settings > Privacy enable viewer guard. Open a conversation and move out of view. Check the cover and unlock again. On iOS an ordinary screenshot may already have been captured before the app is notified.
+6. Open contact details to block or report. Reports send only explicitly selected evidence. Settings > Privacy > Erase this identity removes the device identity. Use test devices only.
+Test region and service status: {{REGION_STATUS}}. Verify all labels and replace this note with exact candidate instructions before review.

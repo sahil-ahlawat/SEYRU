@@ -19,4 +19,4 @@ Running Docker/Caddy on 1 GB RAM pilot VMs adds container overhead, registry man
    - Local development keeps `infra/docker-compose.yml` using Nginx + `seyru-server` + `coturn` (no competing Caddy path).
 2. **Five-Secret Direct SSH Deployment:**
    - Uses exclusively `API_DOMAIN`, `API_SSH_KEY`, `TURN_DOMAIN`, `TURN_SSH_KEY`, and `AUTO_DEPLOY` via `secrets.*`.
-   - `seyru-deploy` user per VM locked via `authorized_keys` `command="sudo -n /usr/local/sbin/seyru-deploy-receiver"` with verified host keys in `infra/known_hosts`.
+   - `seyru-deploy` user per VM locked via `authorized_keys` `command="sudo -n /usr/local/sbin/seyru-deploy-receiver"` using runner-local `UserKnownHostsFile=$RUNNER_TEMP/seyru_known_hosts`, `StrictHostKeyChecking=accept-new`, `IdentitiesOnly=yes`, and `BatchMode=yes` (no committed `infra/known_hosts` file required).

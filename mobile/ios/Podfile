@@ -30,10 +30,64 @@ target 'Seyru' do
       config[:reactNativePath],
       :mac_catalyst_enabled => false
     )
+
     installer.pods_project.targets.each do |target|
       target.build_configurations.each do |build_config|
         build_config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '16.0'
+        build_config.build_settings['CLANG_ENABLE_EXPLICIT_MODULES'] = 'NO'
+        build_config.build_settings['SWIFT_ENABLE_EXPLICIT_MODULES'] = 'NO'
+        if target.name == 'RCTDeprecation'
+          build_config.build_settings['DEFINES_MODULE'] = 'YES'
+        end
       end
+    end
+
+    # Ensure Seyru & SeyruTests see RCTDeprecation.modulemap consistently when compiling
+    # Seyru-Bridging-Header.h under Xcode 16+ without use_frameworks!.
+    public_modmap = File.join(installer.sandbox.root, 'Headers', 'Public', 'RCTDeprecation', 'RCTDeprecation.modulemap')
+    support_modmap = File.join(installer.sandbox.root, 'Target Support Files', 'RCTDeprecation', 'RCTDeprecation.modulemap')
+    resolved_rel = if File.exist?(public_modmap)
+                     '"${PODS_ROOT}/Headers/Public/RCTDeprecation/RCTDeprecation.modulemap"'
+                   elsif File.exist?(support_modmap)
+                     '"${PODS_ROOT}/Target Support Files/RCTDeprecation/RCTDeprecation.modulemap"'
+                   else
+                     nil
+                   end
+    puts "[Seyru Podfile] RCTDeprecation modulemap: #{resolved_rel || 'NOT FOUND'}"
+
+    installer.aggregate_targets.each do |agg|
+      agg.user_build_configurations.each_key do |cfg_name|
+        xcconfig_path = agg.xcconfig_path(cfg_name)
+        next unless File.exist?(xcconfig_path)
+        content = File.read(xcconfig_path)
+        if resolved_rel && !content.include?('RCTDeprecation.modulemap')
+          if content.match?(/^OTHER_CFLAGS\s*=/)
+            content.sub!(/^OTHER_CFLAGS\s*=(.*)$/) { "OTHER_CFLAGS =#{$1} -fmodule-map-file=#{resolved_rel}" }
+          else
+            content << "\nOTHER_CFLAGS = $(inherited) -fmodule-map-file=#{resolved_rel}\n"
+          end
+          if content.match?(/^OTHER_SWIFT_FLAGS\s*=/)
+            content.sub!(/^OTHER_SWIFT_FLAGS\s*=(.*)$/) { "OTHER_SWIFT_FLAGS =#{$1} -Xcc -fmodule-map-file=#{resolved_rel}" }
+          else
+            content << "\nOTHER_SWIFT_FLAGS = $(inherited) -Xcc -fmodule-map-file=#{resolved_rel}\n"
+          end
+          File.write(xcconfig_path, content)
+        end
+      end
+    end
+
+    # Also align app target bridging header and explicit-module settings cleanly.
+    installer.aggregate_targets.each do |agg|
+      agg.user_project.native_targets.each do |native_target|
+        next unless native_target.name == 'Seyru' || native_target.name == 'SeyruTests'
+        native_target.build_configurations.each do |bc|
+          bc.build_settings['SWIFT_PRECOMPILE_BRIDGING_HEADER'] = 'NO'
+          bc.build_settings['CLANG_ENABLE_EXPLICIT_MODULES'] = 'NO'
+          bc.build_settings['SWIFT_ENABLE_EXPLICIT_MODULES'] = 'NO'
+          bc.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '16.0'
+        end
+      end
+      agg.user_project.save
     end
   end
 end

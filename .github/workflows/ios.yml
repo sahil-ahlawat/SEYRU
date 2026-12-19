@@ -44,13 +44,16 @@ jobs:
 
       - name: Install CocoaPods
         working-directory: mobile/ios
-        run: pod install --repo-update
+        run: |
+          rm -rf ~/Library/Developer/Xcode/DerivedData/*
+          pod install --repo-update
 
       - name: Build Seyru for iOS Simulator
         working-directory: mobile/ios
         env:
           FORCE_BUNDLING: "1"
         run: |
+          set -euo pipefail
           SIM_ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k in sorted(d, reverse=True) if 'iOS' in k for x in d[k] if x.get('isAvailable') and 'iPhone' in x['name']))")
           echo "SIM_ID=${SIM_ID}" >> "$GITHUB_ENV"
           xcodebuild \
@@ -68,6 +71,7 @@ jobs:
         env:
           FORCE_BUNDLING: "1"
         run: |
+          set -euo pipefail
           xcodebuild \
             -workspace Seyru.xcworkspace \
             -scheme Seyru \
@@ -78,8 +82,29 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             test
 
+      - name: Verify embedded JS bundle and Simulator launch
+        working-directory: mobile/ios
+        run: |
+          set -euo pipefail
+          APP_PATH=$(find build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -n1)
+          test -n "$APP_PATH"
+          test -f "$APP_PATH/main.jsbundle"
+          echo "Confirmed embedded bundle: $(wc -c < "$APP_PATH/main.jsbundle") bytes"
+          xcrun simctl boot "$SIM_ID" || true
+          xcrun simctl bootstatus "$SIM_ID" -b
+          xcrun simctl install "$SIM_ID" "$APP_PATH"
+          PID_OUT=$(xcrun simctl launch "$SIM_ID" app.seyru.mobile.dev)
+          echo "Launched: $PID_OUT"
+          APP_PID=$(echo "$PID_OUT" | awk '{print $2}')
+          sleep 5
+          kill -0 "$APP_PID" 2>/dev/null || { echo "ERROR: Seyru exited within 5s of launch" >&2; xcrun simctl shutdown "$SIM_ID" || true; exit 1; }
+          echo "Verified Seyru stays running standalone without Metro (PID $APP_PID)"
+          xcrun simctl terminate "$SIM_ID" app.seyru.mobile.dev || true
+          xcrun simctl shutdown "$SIM_ID" || true
+
       - name: Package Simulator .app artifact
         run: |
+          set -euo pipefail
           mkdir -p dist-ios
           APP_PATH=$(find mobile/ios/build/Build/Products/Debug-iphonesimulator -maxdepth 1 -name "*.app" | head -n1)
           tar -czf dist-ios/Seyru-iphonesimulator.app.tar.gz -C "$(dirname "$APP_PATH")" "$(basename "$APP_PATH")"
@@ -92,3 +117,20 @@ jobs:
           name: seyru-ios-simulator-app
           path: dist-ios/
           if-no-files-found: error
+
+      - name: Build unsigned Release for generic iOS device
+        working-directory: mobile/ios
+        env:
+          FORCE_BUNDLING: "1"
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -workspace Seyru.xcworkspace \
+            -scheme Seyru \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build-device \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build

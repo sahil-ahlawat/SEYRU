@@ -21,7 +21,7 @@ ACTION="${PARTS[0]:-}"
 ROLE="${PARTS[1]:-}"
 
 case "$ROLE" in
-  api|turn) ;;
+  api|turn|nginx) ;;
   *) fail "Invalid role" ;;
 esac
 
@@ -41,6 +41,26 @@ e_machine = struct.unpack("<H", hdr[18:20])[0]
 expected = {"x86_64": 0x3E, "aarch64": 0xB7}.get(arch)
 assert expected is not None and e_machine == expected, f"ELF arch mismatch: e_machine={hex(e_machine)} host={arch}"
 PY
+}
+
+activate_nginx_config() {
+  local conf_src="$1"
+  local site_dst="/etc/nginx/sites-available/seyruu-api.conf"
+  local site_bak="${site_dst}.bak"
+  if [ -f "$site_dst" ]; then
+    cp -f "$site_dst" "$site_bak"
+  fi
+  install -m 0644 -o root -g root "$conf_src" "${site_dst}.next"
+  mv -f "${site_dst}.next" "$site_dst"
+  ln -sfn "$site_dst" /etc/nginx/sites-enabled/seyruu-api.conf
+  if ! nginx -t; then
+    if [ -f "$site_bak" ]; then
+      mv -f "$site_bak" "$site_dst"
+      nginx -t >/dev/null 2>&1 || true
+    fi
+    fail "nginx -t failed; restored previous config"
+  fi
+  systemctl reload nginx
 }
 
 activate_turn_config() {
@@ -80,6 +100,8 @@ if [ "$ACTION" = "rollback" ] && [ "${#PARTS[@]}" -eq 3 ]; then
     systemctl restart seyru-api
     sleep 1
     curl -sf http://127.0.0.1:8443/readyz >/dev/null || fail "API health check failed after rollback"
+  elif [ "$ROLE" = "nginx" ]; then
+    activate_nginx_config "$TARGET_DIR/seyruu-api.conf"
   else
     activate_turn_config "$TARGET_DIR/turnserver.conf"
     systemctl restart coturn
@@ -116,6 +138,7 @@ if [ "$ACTION" = "deploy" ] && [ "${#PARTS[@]}" -eq 4 ]; then
     [[ "$entry" != /* && "$entry" != *..* ]] || fail "Unsafe archive entry: $entry"
     case "$ROLE:$entry" in
       api:seyru-server|api:./seyru-server|api:MANIFEST.txt|api:./MANIFEST.txt) ;;
+      nginx:seyruu-api.conf|nginx:./seyruu-api.conf|nginx:MANIFEST.txt|nginx:./MANIFEST.txt) ;;
       turn:turnserver.conf|turn:./turnserver.conf|turn:MANIFEST.txt|turn:./MANIFEST.txt) ;;
       *) fail "Disallowed file in $ROLE archive: $entry" ;;
     esac
@@ -144,6 +167,15 @@ if [ "$ACTION" = "deploy" ] && [ "${#PARTS[@]}" -eq 4 ]; then
       chmod 0640 "$BACKUP_DIR/seyru-${STAMP}.db"
       ls -1t "$BACKUP_DIR"/seyru-*.db 2>/dev/null | tail -n +8 | xargs -r rm -f
     fi
+  elif [ "$ROLE" = "nginx" ]; then
+    [ -f "$REL_DIR/seyruu-api.conf" ] || fail "Missing seyruu-api.conf"
+    chown -R root:root "$REL_DIR"
+    chmod 0644 "$REL_DIR/seyruu-api.conf"
+    activate_nginx_config "$REL_DIR/seyruu-api.conf"
+    printf '%s %s %s\n' "$EXPECTED_SHA" "$(basename "$REL_DIR")" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$MANIFEST"
+    ls -1dt "$RELEASES_DIR/${ROLE}-"* 2>/dev/null | tail -n +4 | xargs -r rm -rf
+    echo "DEPLOYED $ROLE $EXPECTED_SHA"
+    exit 0
   else
     [ -f "$REL_DIR/turnserver.conf" ] || fail "Missing turnserver.conf"
     chown -R root:turnserver "$REL_DIR"

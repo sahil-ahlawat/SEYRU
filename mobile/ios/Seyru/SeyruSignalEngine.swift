@@ -124,7 +124,6 @@ public final class SeyruSignalEngine {
         let spkRec = try SignedPreKeyRecord(
             id: spkId,
             timestamp: nowMs,
-            publicKey: spkPriv.publicKey,
             privateKey: spkPriv,
             signature: spkSig
         )

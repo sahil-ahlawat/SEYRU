@@ -394,7 +394,6 @@ sed "s|coturn\.varjiis\.com|${TURN_DOMAIN}|g" "$ROOT/infra/oci/coturn/turnserver
 ssh "$TURN_ADMIN" "sudo bash -c 'source /etc/coturn/host.env && sed -e \"s|__PRIVATE_IPV4__|\${PRIVATE_IPV4}|g\" -e \"s|__PUBLIC_IPV4__|\${PUBLIC_IPV4}|g\" /etc/coturn/turnserver.conf.tmpl > /etc/coturn/turnserver.conf && chown root:turnserver /etc/coturn/turnserver.conf && chmod 0640 /etc/coturn/turnserver.conf && if grep -q \"#TURNSERVER_ENABLED=1\" /etc/default/coturn; then sed -i \"s/#TURNSERVER_ENABLED=1/TURNSERVER_ENABLED=1/\" /etc/default/coturn; elif ! grep -q \"^TURNSERVER_ENABLED=1\" /etc/default/coturn; then echo \"TURNSERVER_ENABLED=1\" >> /etc/default/coturn; fi && systemctl daemon-reload && systemctl enable --now coturn && systemctl restart coturn'"
 
 echo "Bootstrap complete. Next:"
-echo "  1. bash scripts/oci/prepare-known-hosts.sh $API_ADMIN $TURN_ADMIN"
-echo "  2. bash scripts/oci/verify.sh --pre-deploy $API_DOMAIN $TURN_DOMAIN"
-echo "  3. git add infra/known_hosts && git commit -m 'Add verified OCI host public keys' && git push origin main"
-echo "  4. Trigger GitHub Actions 'Seyru OCI Deploy', then run: bash scripts/oci/verify.sh --post-deploy $API_DOMAIN $TURN_DOMAIN"
+echo "  1. bash scripts/oci/verify.sh --pre-deploy $API_DOMAIN $TURN_DOMAIN"
+echo "  2. Trigger GitHub Actions 'Seyru OCI Deploy' on main (confirm=true, target=both)"
+echo "  3. Run: bash scripts/oci/verify.sh --post-deploy $API_DOMAIN $TURN_DOMAIN"

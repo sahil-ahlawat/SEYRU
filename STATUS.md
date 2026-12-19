@@ -70,7 +70,7 @@ States: `not_started` → `implemented` → `tested_locally` → `verified_two_d
 |---|---|---|---|---|---|---|---|
 | B01 | Backend | `tested_locally` | `GOTOOLCHAIN=local /usr/local/go/bin/go -C server test -race ./...` | `server/openapi.yaml`, `docs/benchmarks.md` | HEAD | Linux Go 1.24 | Live VM Nginx TLS + domain provisioning |
 | B02 | Backend/Mobile | `tested_locally` | `node e2e/scale_benchmark.mjs --v2-profile` | `server/internal/api/live_relay.go`, `server/internal/store/cache.go` | HEAD | Linux Go 1.24 | Live VM 30-minute soak validation |
-| B03 | Backend/Infra | `tested_locally` | `GOTOOLCHAIN=local /usr/local/go/bin/go -C server test -race ./internal/push/...` | `server/internal/push/`, `infra/oci/` | HEAD | Linux + OCI specs | Owner bootstrap (`bootstrap.sh`), verified `infra/known_hosts`, and APNs/FCM credentials |
+| B03 | Backend/Infra | `tested_locally` | `GOTOOLCHAIN=local /usr/local/go/bin/go -C server test -race ./internal/push/...` | `server/internal/push/`, `infra/oci/` | HEAD | Linux + OCI specs | Owner bootstrap (`bootstrap.sh`), APNs/FCM credentials, and live deploy verification |
 
 ---
 

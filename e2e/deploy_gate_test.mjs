@@ -105,6 +105,11 @@ test('deploy.yml uses exclusively the five authorized secrets and zero vars/envi
   assert.equal(wf.includes('vars.'), false, 'Must never reference vars.*');
   assert.equal(/^\s*environment:/m.test(wf), false, 'Must never use GitHub Environments');
   assert.equal(wf.includes('pull_request_target'), false);
+  assert.equal(wf.includes('infra/known_hosts'), false, 'Must not depend on committed infra/known_hosts');
+  assert.ok(wf.includes('-o StrictHostKeyChecking=accept-new'), 'Must configure accept-new host key checking');
+  assert.ok(wf.includes('-o UserKnownHostsFile=$RUNNER_TEMP/seyru_known_hosts'), 'Must use job-scoped temp known_hosts');
+  assert.ok(wf.includes('-o IdentitiesOnly=yes'), 'Must enforce IdentitiesOnly=yes');
+  assert.ok(wf.includes('-o BatchMode=yes'), 'Must enforce BatchMode=yes');
 
   const secretMatches = [...wf.matchAll(/secrets\.([A-Z0-9_]+)/g)].map((m) => m[1]);
   const allowed = new Set(['API_DOMAIN', 'API_SSH_KEY', 'TURN_DOMAIN', 'TURN_SSH_KEY', 'AUTO_DEPLOY']);

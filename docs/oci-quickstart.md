@@ -33,13 +33,8 @@ bash scripts/oci/bootstrap.sh \
   --acme-email you@varjiis.com \
   --enable-public-ssh
 
-# 3. Capture verified host public keys & verify pre-deploy TLS/DNS/Nginx/Coturn
-bash scripts/oci/prepare-known-hosts.sh seyru-api-admin seyru-turn-admin
+# 3. Verify pre-deploy TLS/DNS/Nginx/Coturn and push main
 bash scripts/oci/verify.sh --pre-deploy seyruu-api.varjiis.com coturn.varjiis.com
-
-# 4. Commit verified infra/known_hosts and push main
-git add infra/known_hosts
-git commit -m "Add verified OCI host public keys"
 git push origin main
 ```
 

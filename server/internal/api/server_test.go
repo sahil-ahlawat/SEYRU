@@ -93,6 +93,8 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatal(err)
 	}
 	pd := &push.NoopRecordingDispatcher{}
+	t.Setenv("SEYRU_TURN_ENABLE_PLAIN", "")
+	t.Setenv("SEYRU_TURN_PORT", "3478")
 	cfg := config.LoadFromEnv()
 	cfg.DBPath = dbPath
 	cfg.BlobDir = blobDir
@@ -491,8 +493,12 @@ func TestBlobLifecycleTurnChallengeRevokeAndModeration(t *testing.T) {
 		"routeId": alice.RouteID,
 		"callId":  callInfo.CallID,
 	})
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "turns:coturn.varjiis.com:443?transport=tcp") {
-		t.Fatalf("turn issuance failed: %d %s", resp.StatusCode, body)
+	var issued struct {
+		URIs []string `json:"uris"`
+	}
+	if resp.StatusCode != http.StatusOK || json.Unmarshal(body, &issued) != nil ||
+		len(issued.URIs) != 1 || issued.URIs[0] != "turns:coturn.varjiis.com:443?transport=tcp" {
+		t.Fatalf("expected only the TLS relay, status=%d uris=%v", resp.StatusCode, issued.URIs)
 	}
 
 	// Report & private admin moderation

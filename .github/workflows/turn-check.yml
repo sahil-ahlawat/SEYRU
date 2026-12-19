@@ -28,22 +28,36 @@ jobs:
           import socket, os, sys
           s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
           s.settimeout(3)
-          s.connect((sys.argv[1],3478))
+          port=int(sys.argv[2])
+          s.connect((sys.argv[1],port))
           for i in range(3):
-              tx=os.urandom(12)
+              tx=b'SYRU'+os.urandom(8)
               s.send(bytes.fromhex('000100002112a442')+tx)
               try:
                   data=s.recv(2048)
                   if data[8:20]==tx:
-                      print('UDP binding response',sys.argv[1],data[:2].hex())
+                      print('UDP binding response',sys.argv[1],port,data[:2].hex())
                       break
               except OSError:
                   pass
           else:
-              print('UDP binding unavailable',sys.argv[1])
+              print('UDP binding unavailable',sys.argv[1],port)
           PY
-          remote api seyruu-api.varjiis.com python3 - coturn.varjiis.com < "$d/stun.py"
-          python3 "$d/stun.py" coturn.varjiis.com
+          remote turn coturn.varjiis.com 'sudo ufw status | grep -E "3478|443"; command -v tcpdump || true'
+          for port in 3478 443; do
+            remote turn coturn.varjiis.com "sudo timeout 35 tcpdump -p -ni any -c 1 -s 64 'udp dst port $port and udp[12:4]=0x2112a442 and udp[16:4]=0x53595255' >/dev/null" 2>"$d/status" &
+            observer=$!
+            for i in {1..20}; do grep -q 'listening on' "$d/status" && break; sleep 0.5; done
+            remote api seyruu-api.varjiis.com python3 - coturn.varjiis.com "$port" < "$d/stun.py" &
+            sender=$!
+            python3 "$d/stun.py" coturn.varjiis.com "$port"
+            wait "$sender"
+            rc=0
+            wait "$observer" || rc=$?
+            if [[ $rc == 0 ]]; then echo "UDP $port reached VM before firewall";
+            elif [[ $rc == 124 ]] && grep -q 'listening on' "$d/status"; then echo "No test packet reached VM on UDP $port";
+            else echo "UDP $port observer unavailable ($rc)"; fi
+          done
           timeout 15 openssl s_client -connect coturn.varjiis.com:443 -servername coturn.varjiis.com -verify_hostname coturn.varjiis.com -verify_return_error -brief </dev/null
           user="$(($(date +%s)+240)):seyru-check"
           pass=$(remote api seyruu-api.varjiis.com sudo python3 - "$user" <<'PY'

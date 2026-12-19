@@ -491,7 +491,7 @@ func TestBlobLifecycleTurnChallengeRevokeAndModeration(t *testing.T) {
 		"routeId": alice.RouteID,
 		"callId":  callInfo.CallID,
 	})
-	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "turns:coturn.varjiis.com:5349?transport=tcp") {
+	if resp.StatusCode != http.StatusOK || !strings.Contains(string(body), "turns:coturn.varjiis.com:443?transport=tcp") {
 		t.Fatalf("turn issuance failed: %d %s", resp.StatusCode, body)
 	}
 

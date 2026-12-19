@@ -8,7 +8,7 @@ export const PRODUCTION_API_HOST = 'seyruu-api.varjiis.com';
 export const PRODUCTION_TURN_HOST = 'coturn.varjiis.com';
 
 export const ALLOWED_TURN_URIS = [
-  'turns:coturn.varjiis.com:5349?transport=tcp',
+  'turns:coturn.varjiis.com:443?transport=tcp',
   'turn:coturn.varjiis.com:3478?transport=udp',
   'turn:coturn.varjiis.com:3478?transport=tcp',
 ] as const;

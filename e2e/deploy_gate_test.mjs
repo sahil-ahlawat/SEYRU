@@ -127,6 +127,9 @@ test('bootstrap.sh, nginx config, and verify.sh enforce ACME webroot order, SSH 
   assert.ok(boot.includes('-o seyru -g seyru /var/lib/seyru'), 'Must grant seyru write access to DB/blob dir');
   assert.equal(/bash -s --[^\n]*(CAP_HMAC_HEX|TURN_SECRET_HEX)/.test(boot), false, 'Secrets must never pass as CLI arguments');
   assert.ok(boot.includes('/run/seyru-boot/secrets.env'), 'Secrets must transfer over SSH stdin');
+  assert.ok(boot.includes('seyru-pre-migration-'), 'Must back up legacy Nginx/WordPress before disabling');
+  assert.ok(boot.includes('SEYRU_TURN_TLS_PORT=443'), 'Must configure TURNS on TCP 443');
+  assert.ok(boot.includes("ufw allow 443/tcp comment 'coturn TURNS TLS'"), 'Must allow TCP 443 on TURN VM');
 
   const acmeIdx = boot.indexOf('seyru-acme-bootstrap.conf');
   const certIdx = boot.indexOf('certbot certonly --webroot');

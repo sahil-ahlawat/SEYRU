@@ -5,7 +5,7 @@ public enum SeyruEndpointPolicy {
     public static let productionApiHost = "seyruu-api.varjiis.com"
 
     public static let allowedTurnUris: Set<String> = [
-        "turns:coturn.varjiis.com:5349?transport=tcp",
+        "turns:coturn.varjiis.com:443?transport=tcp",
         "turn:coturn.varjiis.com:3478?transport=udp",
         "turn:coturn.varjiis.com:3478?transport=tcp",
     ]

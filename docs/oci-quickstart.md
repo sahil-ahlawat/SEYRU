@@ -14,7 +14,7 @@ Uses only your five existing GitHub Actions secrets (`API_DOMAIN`, `API_SSH_KEY`
    - `coturn.varjiis.com` -> TURN VM public IPv4
 2. OCI Security List / NSG ingress:
    - **API VM:** TCP `80`, TCP `443`, TCP `22`
-   - **TURN VM:** TCP `80`, TCP/UDP `3478`, TCP `5349`, UDP `49152-49407`, TCP `22`
+   - **TURN VM:** TCP `80`, TCP/UDP `3478`, TCP `443` (TURNS TLS), UDP `49152-49407`, TCP `22`
 3. In Windows WSL (`~/.ssh/config`), confirm working admin aliases `seyru-api-admin` and `seyru-turn-admin`, plus the public halves of your `API_SSH_KEY` / `TURN_SSH_KEY` deploy keys.
 
 ---

@@ -164,7 +164,7 @@ SEYRU_CAP_HMAC_KEY=${CAP_SECRET}
 SEYRU_TURN_SECRET=${TURN_SECRET}
 SEYRU_TURN_HOST=${TURN_DOM}
 SEYRU_TURN_PORT=3478
-SEYRU_TURN_TLS_PORT=5349
+SEYRU_TURN_TLS_PORT=443
 SEYRU_ATTESTATION_MODE=health_only
 ENVEOF
 else
@@ -176,6 +176,12 @@ else
   grep -q '^SEYRU_CAP_HMAC_KEY=' /etc/seyru/api.env || echo "SEYRU_CAP_HMAC_KEY=${CAP_SECRET}" >> /etc/seyru/api.env
   grep -q '^SEYRU_TURN_SECRET=' /etc/seyru/api.env || echo "SEYRU_TURN_SECRET=${TURN_SECRET}" >> /etc/seyru/api.env
   grep -q '^SEYRU_TURN_HOST=' /etc/seyru/api.env || echo "SEYRU_TURN_HOST=${TURN_DOM}" >> /etc/seyru/api.env
+  grep -q '^SEYRU_TURN_PORT=' /etc/seyru/api.env || echo "SEYRU_TURN_PORT=3478" >> /etc/seyru/api.env
+  if grep -q '^SEYRU_TURN_TLS_PORT=' /etc/seyru/api.env; then
+    sed -i 's|^SEYRU_TURN_TLS_PORT=.*|SEYRU_TURN_TLS_PORT=443|' /etc/seyru/api.env
+  else
+    echo "SEYRU_TURN_TLS_PORT=443" >> /etc/seyru/api.env
+  fi
   grep -q '^SEYRU_ATTESTATION_MODE=' /etc/seyru/api.env || echo "SEYRU_ATTESTATION_MODE=health_only" >> /etc/seyru/api.env
 fi
 chown root:seyru /etc/seyru/api.env
@@ -221,6 +227,62 @@ done
 ufw allow 80/tcp comment 'ACME HTTP-01'
 ufw allow 443/tcp comment 'Seyru API HTTPS/WSS'
 ufw --force enable
+
+# Non-destructive backup & disable of obsolete WordPress / unrelated Nginx vhosts (preserves all data & databases)
+LEGACY_FOUND=0
+for se in /etc/nginx/sites-enabled/*; do
+  [ -e "$se" ] || [ -L "$se" ] || continue
+  base="$(basename "$se")"
+  case "$base" in
+    seyruu-api.conf|seyru-acme-bootstrap.conf) ;;
+    *) LEGACY_FOUND=1 ;;
+  esac
+done
+for cf in /etc/nginx/conf.d/*.conf; do
+  [ -f "$cf" ] || continue
+  if grep -qiE 'freelancingdiary|wordpress|wp-admin|default_server' "$cf"; then
+    LEGACY_FOUND=1
+  fi
+done
+if [ "$LEGACY_FOUND" -eq 1 ]; then
+  MIG_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+  BAK_DIR="/var/backups/seyru-pre-migration-${MIG_STAMP}"
+  install -d -m 0700 -o root -g root "$BAK_DIR" "$BAK_DIR/sites-enabled-disabled" "$BAK_DIR/conf.d-disabled"
+  cp -a /etc/nginx "$BAK_DIR/nginx"
+  if [ -d /var/www ]; then
+    find /var/www -maxdepth 3 -ls > "$BAK_DIR/var-www-listing.txt" 2>/dev/null || true
+    for wp_cfg in /var/www/*/wp-config.php /var/www/*/*/wp-config.php; do
+      if [ -f "$wp_cfg" ]; then
+        cp -a --parents "$wp_cfg" "$BAK_DIR/" 2>/dev/null || true
+      fi
+    done
+  fi
+  if command -v mysqldump >/dev/null 2>&1; then
+    mysqldump --all-databases --single-transaction --quick 2>/dev/null | gzip -c > "$BAK_DIR/databases.sql.gz" || true
+    [ -s "$BAK_DIR/databases.sql.gz" ] || rm -f "$BAK_DIR/databases.sql.gz"
+    [ -f "$BAK_DIR/databases.sql.gz" ] && chmod 0600 "$BAK_DIR/databases.sql.gz" || true
+  fi
+  for se in /etc/nginx/sites-enabled/*; do
+    [ -e "$se" ] || [ -L "$se" ] || continue
+    base="$(basename "$se")"
+    case "$base" in
+      seyruu-api.conf|seyru-acme-bootstrap.conf) ;;
+      *)
+        mv "$se" "$BAK_DIR/sites-enabled-disabled/$base"
+        echo "Disabled legacy Nginx site (backup preserved): $base -> $BAK_DIR/sites-enabled-disabled/$base"
+        ;;
+    esac
+  done
+  for cf in /etc/nginx/conf.d/*.conf; do
+    [ -f "$cf" ] || continue
+    if grep -qiE 'freelancingdiary|wordpress|wp-admin|default_server' "$cf"; then
+      base="$(basename "$cf")"
+      mv "$cf" "$BAK_DIR/conf.d-disabled/$base"
+      echo "Disabled legacy Nginx conf.d (backup preserved): $base -> $BAK_DIR/conf.d-disabled/$base"
+    fi
+  done
+  echo "Pre-migration backup preserved at: $BAK_DIR (existing WordPress files & databases were NOT deleted)."
+fi
 
 if [ ! -f "/etc/letsencrypt/live/${API_DOM}/fullchain.pem" ]; then
   # Phase 1: HTTP-only ACME webroot config so Nginx serves /.well-known/acme-challenge/ BEFORE Certbot runs
@@ -372,7 +434,8 @@ done
 ufw allow 80/tcp comment 'Certbot ACME standalone'
 ufw allow 3478/tcp comment 'coturn STUN/TURN TCP'
 ufw allow 3478/udp comment 'coturn STUN/TURN UDP'
-ufw allow 5349/tcp comment 'coturn TURNS TLS'
+ufw allow 443/tcp comment 'coturn TURNS TLS'
+ufw delete allow 5349/tcp >/dev/null 2>&1 || true
 ufw allow 49152:49407/udp comment 'coturn media relay'
 ufw --force enable
 

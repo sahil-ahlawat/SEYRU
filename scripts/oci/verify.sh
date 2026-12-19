@@ -53,7 +53,7 @@ else
   echo "=== [3/4] Skipping /healthz & /v1/stream until after first API binary deploy (--pre-deploy) ==="
 fi
 
-echo "=== [4/4] TLS certificate check on $TURN_HOST:5349 ==="
-echo | openssl s_client -connect "${TURN_HOST}:5349" -servername "$TURN_HOST" 2>/dev/null | openssl x509 -noout -subject -dates
+echo "=== [4/4] TLS certificate check on $TURN_HOST:443 ==="
+echo | openssl s_client -connect "${TURN_HOST}:443" -servername "$TURN_HOST" 2>/dev/null | openssl x509 -noout -subject -dates
 
 echo "OCI verification ($STAGE-deploy) passed."

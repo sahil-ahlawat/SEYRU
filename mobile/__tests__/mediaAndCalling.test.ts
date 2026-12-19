@@ -73,10 +73,10 @@ describe('Strict OCI endpoint allowlist & relay-only WebRTC checks (S04/T06)', (
     expect(cfg.iceTransportPolicy).toBe('relay');
     expect(cfg.iceServers[0]?.urls).toEqual([...ALLOWED_TURN_URIS]);
 
-    expect(validateTurnUri('turns:coturn.varjiis.com:5349?transport=tcp')).toBe(true);
+    expect(validateTurnUri('turns:coturn.varjiis.com:443?transport=tcp')).toBe(true);
     expect(validateTurnUri('turn:coturn.varjiis.com:3478?transport=tcp')).toBe(true);
     expect(validateTurnUri('stun:coturn.varjiis.com:3478')).toBe(false);
-    expect(validateTurnUri('turns:coturn.varjiis.com.attacker.test:5349?transport=tcp')).toBe(false);
+    expect(validateTurnUri('turns:coturn.varjiis.com.attacker.test:443?transport=tcp')).toBe(false);
 
     expect(
       filterIceCandidateForRelay(

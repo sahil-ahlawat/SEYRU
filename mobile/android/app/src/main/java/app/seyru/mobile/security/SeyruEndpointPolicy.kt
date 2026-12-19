@@ -10,7 +10,7 @@ object SeyruEndpointPolicy {
     const val PRODUCTION_API_HOST = "seyruu-api.varjiis.com"
 
     val ALLOWED_TURN_URIS = setOf(
-        "turns:coturn.varjiis.com:5349?transport=tcp",
+        "turns:coturn.varjiis.com:443?transport=tcp",
         "turn:coturn.varjiis.com:3478?transport=udp",
         "turn:coturn.varjiis.com:3478?transport=tcp",
     )

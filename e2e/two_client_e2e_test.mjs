@@ -359,7 +359,7 @@ test('Two-client Android <-> iOS E2EE lifecycle, media, relay TURN, and zero-can
   assert.equal(turnRes.status, 200);
   const turnCreds = await turnRes.json();
   assert.deepEqual(turnCreds.uris, [
-    'turns:coturn.varjiis.com:5349?transport=tcp',
+    'turns:coturn.varjiis.com:443?transport=tcp',
     'turn:coturn.varjiis.com:3478?transport=udp',
     'turn:coturn.varjiis.com:3478?transport=tcp',
   ]);

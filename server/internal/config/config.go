@@ -82,7 +82,7 @@ func LoadFromEnv() Config {
 		TurnSecret:              envOr("SEYRU_TURN_SECRET", "dev-only-turn-secret-replace"),
 		TurnHost:                envOr("SEYRU_TURN_HOST", "coturn.varjiis.com"),
 		TurnPort:                envInt("SEYRU_TURN_PORT", 3478),
-		TurnTLSPort:             envInt("SEYRU_TURN_TLS_PORT", 5349),
+		TurnTLSPort:             envInt("SEYRU_TURN_TLS_PORT", 443),
 		AttestationMode:         envOr("SEYRU_ATTESTATION_MODE", "health_only"),
 		AttestationProviderKey:  os.Getenv("SEYRU_ATTESTATION_PROVIDER_KEY"),
 		MaxEnvelopeBytes:        64 * 1024,

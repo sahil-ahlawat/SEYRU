@@ -206,11 +206,23 @@ jobs:
           echo ""
           ADMIN_CODE="$(curl -s -o /dev/null -w "%{http_code}" "https://${API_DOMAIN}/admin/v1/metrics")"
           [ "$ADMIN_CODE" = "404" ] || { echo "ERROR: /admin exposed ($ADMIN_CODE)" >&2; exit 1; }
-          WS_CODE="$(curl -s -o /dev/null -w "%{http_code}" -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" "https://${API_DOMAIN}/v1/stream")"
-          [ "$WS_CODE" = "401" ] || { echo "ERROR: /v1/stream returned $WS_CODE (expected 401)" >&2; exit 1; }
-          MUX_CODE="$(curl -s -o /dev/null -w "%{http_code}" -H "Connection: Upgrade" -H "Upgrade: websocket" -H "Sec-WebSocket-Version: 13" -H "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==" "https://${API_DOMAIN}/v1/mux")"
-          [ "$MUX_CODE" = "101" ] || [ "$MUX_CODE" = "400" ] || [ "$MUX_CODE" = "426" ] || { echo "ERROR: /v1/mux returned $MUX_CODE" >&2; exit 1; }
-          echo "Post-deploy API edge verification passed (/v1/stream=$WS_CODE, /v1/mux=$MUX_CODE)."
+          python3 - <<'PY'
+          import base64, hashlib, http.client, os
+          for path, expected in [('/v1/stream',401), ('/v1/mux',101)]:
+              key = base64.b64encode(os.urandom(16)).decode()
+              conn = http.client.HTTPSConnection(os.environ['API_DOMAIN'], timeout=12)
+              conn.request('GET', path, headers={'Connection':'Upgrade', 'Upgrade':'websocket', 'Sec-WebSocket-Version':'13', 'Sec-WebSocket-Key':key})
+              response = conn.getresponse()
+              print(path, response.status)
+              if response.status != expected:
+                  raise SystemExit(f'{path} expected HTTP {expected}')
+              if expected == 101:
+                  accept = base64.b64encode(hashlib.sha1((key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest()).decode()
+                  if response.getheader('Sec-WebSocket-Accept') != accept:
+                      raise SystemExit('WebSocket upgrade validation failed')
+              response.close()
+              conn.close()
+          PY
 
   deploy-turn:
     needs: [gate, verify-and-build-artifacts]

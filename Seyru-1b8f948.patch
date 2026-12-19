@@ -1,0 +1,138 @@
+diff --git a/e2e/deploy_gate_test.mjs b/e2e/deploy_gate_test.mjs
+index cbb6e6f..4672567 100644
+--- a/e2e/deploy_gate_test.mjs
++++ b/e2e/deploy_gate_test.mjs
+@@ -127,7 +127,8 @@ test('bootstrap.sh, nginx config, and verify.sh enforce ACME webroot order, SSH
+   assert.ok(boot.includes('-o seyru -g seyru /var/lib/seyru'), 'Must grant seyru write access to DB/blob dir');
+   assert.equal(/bash -s --[^\n]*(CAP_HMAC_HEX|TURN_SECRET_HEX)/.test(boot), false, 'Secrets must never pass as CLI arguments');
+   assert.ok(boot.includes('/run/seyru-boot/secrets.env'), 'Secrets must transfer over SSH stdin');
+-  assert.ok(boot.includes('seyru-pre-migration-'), 'Must back up legacy Nginx/WordPress before disabling');
++  assert.doesNotMatch(boot, /mysqldump|wp-config|var-www-listing|seyru-pre-migration-/);
++  assert.ok(boot.includes('disable_other_sites /etc/nginx'));
+   assert.ok(boot.includes('SEYRU_TURN_TLS_PORT=443'), 'Must configure TURNS on TCP 443');
+   assert.ok(boot.includes("ufw allow 443/tcp comment 'coturn TURNS TLS'"), 'Must allow TCP 443 on TURN VM');
+ 
+@@ -154,3 +155,25 @@ test('all GitHub Actions workflow pins match 40-hex SHAs with release tags and z
+   const depBot = fs.readFileSync(path.join(repoRoot, '.github', 'dependabot.yml'), 'utf8');
+   assert.ok(depBot.includes('react-native-svg') && depBot.includes('>= 15.13.0'));
+ });
++
++test('Dedicated API host disables other sites once and preserves shared settings', () => {
++  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seyru-nginx-'));
++  try {
++    const boot = fs.readFileSync(path.join(repoRoot, 'scripts/oci/bootstrap.sh'), 'utf8');
++    const fn = boot.slice(boot.indexOf('disable_other_sites()'), boot.indexOf('disable_other_sites /etc/nginx'));
++    const run = () => execFileSync('bash', ['-eu', '-c', fn + 'disable_other_sites "$1"', 'test', root]);
++    for (const dir of ['sites-enabled', 'conf.d']) fs.mkdirSync(path.join(root, dir));
++    for (const name of ['seyruu-api.conf', 'seyru-acme-bootstrap.conf', 'legacy']) {
++      fs.symlinkSync('../sites-available/' + name, path.join(root, 'sites-enabled', name));
++    }
++    fs.writeFileSync(path.join(root, 'conf.d/site.conf'), 'server { listen 80; }');
++    fs.writeFileSync(path.join(root, 'conf.d/common.conf'), 'upstream api { server localhost:8443; }');
++    run();
++    run();
++    assert.deepEqual(fs.readdirSync(path.join(root, 'sites-enabled')).sort(), ['seyru-acme-bootstrap.conf', 'seyruu-api.conf']);
++    assert.deepEqual(fs.readdirSync(path.join(root, 'conf.d')), ['common.conf']);
++    assert.equal(fs.readdirSync(root).filter(n => n.startsWith('seyru-disabled.')).length, 1);
++  } finally {
++    fs.rmSync(root, { recursive: true, force: true });
++  }
++});
+diff --git a/mobile/ios/Seyru/AppDelegate.mm b/mobile/ios/Seyru/AppDelegate.mm
+index 5487e73..adc8953 100644
+--- a/mobile/ios/Seyru/AppDelegate.mm
++++ b/mobile/ios/Seyru/AppDelegate.mm
+@@ -1,6 +1,8 @@
+ #import "AppDelegate.h"
+ 
+ #import <React/RCTBundleURLProvider.h>
++#import <CallKit/CallKit.h>
++#import <AVFoundation/AVFoundation.h>
+ #import "Seyru-Swift.h"
+ 
+ @interface AppDelegate ()
+diff --git a/scripts/oci/bootstrap.sh b/scripts/oci/bootstrap.sh
+index 4f45d03..91e6d25 100755
+--- a/scripts/oci/bootstrap.sh
++++ b/scripts/oci/bootstrap.sh
+@@ -228,61 +228,28 @@ ufw allow 80/tcp comment 'ACME HTTP-01'
+ ufw allow 443/tcp comment 'Seyru API HTTPS/WSS'
+ ufw --force enable
+ 
+-# Non-destructive backup & disable of obsolete WordPress / unrelated Nginx vhosts (preserves all data & databases)
+-LEGACY_FOUND=0
+-for se in /etc/nginx/sites-enabled/*; do
+-  [ -e "$se" ] || [ -L "$se" ] || continue
+-  base="$(basename "$se")"
+-  case "$base" in
+-    seyruu-api.conf|seyru-acme-bootstrap.conf) ;;
+-    *) LEGACY_FOUND=1 ;;
+-  esac
+-done
+-for cf in /etc/nginx/conf.d/*.conf; do
+-  [ -f "$cf" ] || continue
+-  if grep -qiE 'freelancingdiary|wordpress|wp-admin|default_server' "$cf"; then
+-    LEGACY_FOUND=1
+-  fi
+-done
+-if [ "$LEGACY_FOUND" -eq 1 ]; then
+-  MIG_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+-  BAK_DIR="/var/backups/seyru-pre-migration-${MIG_STAMP}"
+-  install -d -m 0700 -o root -g root "$BAK_DIR" "$BAK_DIR/sites-enabled-disabled" "$BAK_DIR/conf.d-disabled"
+-  cp -a /etc/nginx "$BAK_DIR/nginx"
+-  if [ -d /var/www ]; then
+-    find /var/www -maxdepth 3 -ls > "$BAK_DIR/var-www-listing.txt" 2>/dev/null || true
+-    for wp_cfg in /var/www/*/wp-config.php /var/www/*/*/wp-config.php; do
+-      if [ -f "$wp_cfg" ]; then
+-        cp -a --parents "$wp_cfg" "$BAK_DIR/" 2>/dev/null || true
+-      fi
+-    done
+-  fi
+-  if command -v mysqldump >/dev/null 2>&1; then
+-    mysqldump --all-databases --single-transaction --quick 2>/dev/null | gzip -c > "$BAK_DIR/databases.sql.gz" || true
+-    [ -s "$BAK_DIR/databases.sql.gz" ] || rm -f "$BAK_DIR/databases.sql.gz"
+-    [ -f "$BAK_DIR/databases.sql.gz" ] && chmod 0600 "$BAK_DIR/databases.sql.gz" || true
+-  fi
+-  for se in /etc/nginx/sites-enabled/*; do
+-    [ -e "$se" ] || [ -L "$se" ] || continue
+-    base="$(basename "$se")"
+-    case "$base" in
+-      seyruu-api.conf|seyru-acme-bootstrap.conf) ;;
+-      *)
+-        mv "$se" "$BAK_DIR/sites-enabled-disabled/$base"
+-        echo "Disabled legacy Nginx site (backup preserved): $base -> $BAK_DIR/sites-enabled-disabled/$base"
+-        ;;
++# Dedicated API host. Disable site definitions without touching application data.
++disable_other_sites() {
++  local root="$1" entry disabled=""
++  for entry in "$root"/sites-enabled/* "$root"/conf.d/*.conf; do
++    [ -f "$entry" ] || [ -L "$entry" ] || continue
++    case "$entry" in
++      "$root"/sites-enabled/seyruu-api.conf|"$root"/sites-enabled/seyru-acme-bootstrap.conf) continue ;;
++      "$root"/conf.d/*)
++        # Keep shared HTTP settings such as maps, rate limits and log formats.
++        if ! grep -Eq '(^|[;}])[[:space:]]*server[[:space:]]*([{]|$|#)' "$entry"; then
++          continue
++        fi ;;
+     esac
+-  done
+-  for cf in /etc/nginx/conf.d/*.conf; do
+-    [ -f "$cf" ] || continue
+-    if grep -qiE 'freelancingdiary|wordpress|wp-admin|default_server' "$cf"; then
+-      base="$(basename "$cf")"
+-      mv "$cf" "$BAK_DIR/conf.d-disabled/$base"
+-      echo "Disabled legacy Nginx conf.d (backup preserved): $base -> $BAK_DIR/conf.d-disabled/$base"
++    if [ -z "$disabled" ]; then
++      disabled="$(mktemp -d "$root/seyru-disabled.XXXXXXXX")"
++      mkdir "$disabled/sites-enabled" "$disabled/conf.d"
+     fi
++    mv -- "$entry" "$disabled/${entry#"$root"/}"
++    echo "Disabled Nginx site: $entry"
+   done
+-  echo "Pre-migration backup preserved at: $BAK_DIR (existing WordPress files & databases were NOT deleted)."
+-fi
++}
++disable_other_sites /etc/nginx
+ 
+ if [ ! -f "/etc/letsencrypt/live/${API_DOM}/fullchain.pem" ]; then
+   # Phase 1: HTTP-only ACME webroot config so Nginx serves /.well-known/acme-challenge/ BEFORE Certbot runs

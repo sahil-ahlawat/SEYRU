@@ -23,6 +23,27 @@ jobs:
           unset API_KEY TURN_KEY
           remote() { ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=12 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$d/hosts" -i "$d/$1" "ubuntu@$2" "${@:3}"; }
           remote turn coturn.varjiis.com 'sudo systemctl is-active coturn && sudo grep -E "^(external-ip|relay-ip|listening-ip|allowed-peer-ip|denied-peer-ip)=" /run/seyru-coturn/active.conf'
+          remote turn coturn.varjiis.com 'sudo journalctl -u coturn --since "30 min ago" --grep="A peer IP" -n 3 -o cat | grep -oE "A peer IP [0-9.]+ denied in the range: [0-9.-]+" || true'
+          cat > "$d/stun.py" <<'PY'
+          import socket, os, sys
+          s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+          s.settimeout(3)
+          s.connect((sys.argv[1],3478))
+          for i in range(3):
+              tx=os.urandom(12)
+              s.send(bytes.fromhex('000100002112a442')+tx)
+              try:
+                  data=s.recv(2048)
+                  if data[8:20]==tx:
+                      print('UDP binding response',sys.argv[1],data[:2].hex())
+                      break
+              except OSError:
+                  pass
+          else:
+              print('UDP binding unavailable',sys.argv[1])
+          PY
+          remote turn coturn.varjiis.com python3 - 10.0.0.106 < "$d/stun.py"
+          python3 "$d/stun.py" coturn.varjiis.com
           timeout 15 openssl s_client -connect coturn.varjiis.com:443 -servername coturn.varjiis.com -verify_hostname coturn.varjiis.com -verify_return_error -brief </dev/null
           user="$(($(date +%s)+240)):seyru-check"
           pass=$(remote api seyruu-api.varjiis.com sudo python3 - "$user" <<'PY'
@@ -37,7 +58,7 @@ jobs:
             opts=(-t -S -p 443)
             if [[ $proto == udp ]]; then opts=(-p 3478); fi
             echo "Testing $proto relay"
-            timeout 40 turnutils_uclient "${opts[@]}" -v -y -c -m 2 -n 5 -u "$user" -w "$pass" coturn.varjiis.com > "$d/result" 2>&1 || failed=1
+            timeout 25 stdbuf -oL turnutils_uclient "${opts[@]}" -v -y -c -m 2 -n 5 -u "$user" -w "$pass" coturn.varjiis.com > "$d/result" 2>&1 || failed=1
             grep -Ei 'relay addr|relay.*[0-9]+\.|error|timed out|failed|peer address|tot_send_msgs|tot_recv_msgs|lost packets' "$d/result" | grep -Eiv 'key|pass|secret|user|credential' | tail -16 || true
             grep -Eq 'tot_recv_msgs=[1-9]' "$d/result" || failed=1
           done

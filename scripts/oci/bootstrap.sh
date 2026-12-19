@@ -12,7 +12,7 @@ API_DOMAIN="seyruu-api.varjiis.com"
 TURN_DOMAIN="coturn.varjiis.com"
 API_PUBKEY_FILE=""
 TURN_PUBKEY_FILE=""
-ACME_EMAIL=""
+ACME_EMAIL="seyru@varjiis.com"
 ACME_SERVER=""
 DRY_RUN=0
 ENABLE_PUBLIC_SSH=0
@@ -21,7 +21,7 @@ TURN_PUBLIC_IP_OVERRIDE=""
 
 usage() {
   cat <<'EOF'
-Usage: bootstrap.sh --api-pubkey-file PATH --turn-pubkey-file PATH --acme-email EMAIL [options]
+Usage: bootstrap.sh --api-pubkey-file PATH --turn-pubkey-file PATH [--acme-email EMAIL] [options]
 
 Options:
   --api-host ALIAS          Admin SSH alias for API VM (default: seyru-api-admin)
@@ -30,7 +30,7 @@ Options:
   --turn-domain DOMAIN      TURN public hostname (default: coturn.varjiis.com)
   --api-pubkey-file PATH    Public SSH key corresponding to secrets.API_SSH_KEY
   --turn-pubkey-file PATH   Public SSH key corresponding to secrets.TURN_SSH_KEY
-  --acme-email EMAIL        Email for Let's Encrypt Certbot registration
+  --acme-email EMAIL        Email for Let's Encrypt Certbot registration (default: seyru@varjiis.com)
   --acme-server URL         Optional ACME v2 directory URL (default: Certbot production)
   --enable-public-ssh       Allow/rate-limit SSH port in UFW for GitHub-hosted runners
   --ssh-allow-cidr CIDR     Optional additional trusted CIDR to allow on SSH port in UFW

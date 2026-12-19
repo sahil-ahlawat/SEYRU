@@ -68,6 +68,10 @@ const CONTENT: Record<PolicyReaderScreenProps['topic'], { title: string; section
         'Live-only & calls',
         'Maximum mode requires both devices online. Check microphone and notification settings if calls do not ring.',
       ],
+      [
+        'Contact',
+        'For privacy, safety, appeals, or support questions, email seyru@varjiis.com.',
+      ],
     ],
   },
 };

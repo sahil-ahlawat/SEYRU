@@ -17,5 +17,5 @@
 ## 3. Least-Privilege Moderation Tooling
 - Admin endpoints (`/admin/v1/reports`, `/admin/v1/reports/{reportId}/decision`) bind exclusively to `SEYRU_ADMIN_ADDR` (`127.0.0.1:9443`), inaccessible from the public internet or Caddy proxy.
 - Trained human moderators review open cases via SSH tunnel / localhost admin CLI, record decisions (`reviewing`, `actioned`, `dismissed`, `appealed`), and optionally revoke abusive routes (`revokeRoute: true`).
-- **CSAM / Child Safety Escalation:** Any confirmed child sexual abuse or exploitation material in user-submitted report evidence triggers immediate route revocation, preservation under applicable legal mandate (NCMEC / local authority reporting), and escalation to the designated safety contact (`{SAFETY}` in `store/web/safety.html`).
-- **Appeals:** Users may submit an appeal referencing their `reportId` and `statusToken` to the operator's appeals contact configured in `store/operator.example.json` (private copy).
+- **CSAM / Child Safety Escalation:** Any confirmed child sexual abuse or exploitation material in user-submitted report evidence triggers immediate route revocation, preservation under applicable legal mandate (NCMEC / local authority reporting), and escalation to the designated safety contact (`seyru@varjiis.com` / `{SAFETY}` in `store/web/safety.html`).
+- **Appeals:** Users may submit an appeal referencing their `reportId` and `statusToken` to `seyru@varjiis.com` (also configurable in `store/operator.example.json`).

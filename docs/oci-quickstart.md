@@ -30,7 +30,7 @@ ssh-keygen -y -f ~/.ssh/seyru-turn-deploy > /tmp/seyru-turn-deploy.pub
 bash scripts/oci/bootstrap.sh \
   --api-pubkey-file /tmp/seyru-api-deploy.pub \
   --turn-pubkey-file /tmp/seyru-turn-deploy.pub \
-  --acme-email you@varjiis.com \
+  --acme-email seyru@varjiis.com \
   --enable-public-ssh
 
 # 3. Verify pre-deploy TLS/DNS/Nginx/Coturn and push main

@@ -7,7 +7,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 6
     steps:
-      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends coturn >/dev/null
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends python3-aioice >/dev/null
       - name: Check both transports without restarting services
         env:
           API_KEY: ${{ secrets.API_SSH_KEY }}
@@ -23,7 +23,7 @@ jobs:
           unset API_KEY TURN_KEY
           remote() { ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=12 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$d/hosts" -i "$d/$1" "ubuntu@$2" "${@:3}"; }
           remote turn coturn.varjiis.com 'sudo systemctl is-active coturn && sudo grep -E "^(external-ip|relay-ip|listening-ip|allowed-peer-ip|denied-peer-ip)=" /run/seyru-coturn/active.conf'
-          remote turn coturn.varjiis.com 'sudo journalctl -u coturn --since "30 min ago" --grep="A peer IP" -n 3 -o cat | grep -oE "A peer IP [0-9.]+ denied in the range: [0-9.-]+" || true'
+          remote turn coturn.varjiis.com 'sudo iptables -S OUTPUT | grep -F 10.0.0.106 || true'
           cat > "$d/stun.py" <<'PY'
           import socket, os, sys
           s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
@@ -42,7 +42,7 @@ jobs:
           else:
               print('UDP binding unavailable',sys.argv[1])
           PY
-          remote turn coturn.varjiis.com python3 - 10.0.0.106 < "$d/stun.py"
+          remote api seyruu-api.varjiis.com python3 - coturn.varjiis.com < "$d/stun.py"
           python3 "$d/stun.py" coturn.varjiis.com
           timeout 15 openssl s_client -connect coturn.varjiis.com:443 -servername coturn.varjiis.com -verify_hostname coturn.varjiis.com -verify_return_error -brief </dev/null
           user="$(($(date +%s)+240)):seyru-check"
@@ -53,13 +53,53 @@ jobs:
           PY
           )
           echo "::add-mask::$pass"
-          failed=0
-          for proto in tls udp; do
-            opts=(-t -S -p 443)
-            if [[ $proto == udp ]]; then opts=(-p 3478); fi
-            echo "Testing $proto relay"
-            timeout 25 stdbuf -oL turnutils_uclient "${opts[@]}" -v -y -c -m 2 -n 5 -u "$user" -w "$pass" coturn.varjiis.com > "$d/result" 2>&1 || failed=1
-            grep -Ei 'relay addr|relay.*[0-9]+\.|error|timed out|failed|peer address|tot_send_msgs|tot_recv_msgs|lost packets' "$d/result" | grep -Eiv 'key|pass|secret|user|credential' | tail -16 || true
-            grep -Eq 'tot_recv_msgs=[1-9]' "$d/result" || failed=1
-          done
-          exit "$failed"
+          TURN_USER="$user" TURN_PASS="$pass" /usr/bin/python3 -u - <<'PY'
+          import asyncio, os, ssl
+          from aioice.turn import create_turn_endpoint
+          class Peer(asyncio.DatagramProtocol):
+              def __init__(self):
+                  self.queue=asyncio.Queue()
+              def datagram_received(self,data,addr):
+                  self.queue.put_nowait((data,addr))
+              def error_received(self,exc):
+                  print('channel error',type(exc).__name__)
+          async def test(tls):
+              peers=[]
+              try:
+                  for _ in range(2):
+                      peers.append(await create_turn_endpoint(Peer,('coturn.varjiis.com',443 if tls else 3478),os.environ['TURN_USER'],os.environ['TURN_PASS'],lifetime=120,ssl=ssl.create_default_context() if tls else None,transport='tcp' if tls else 'udp'))
+                  targets=[x.get_extra_info('sockname') for x,p in peers]
+                  assert all(ip=='155.248.240.113' and 49152<=port<=49407 for ip,port in targets),targets
+                  print('Allocated',targets)
+                  for i in range(3):
+                      for k,(x,p) in enumerate(peers):
+                          x.sendto(b'warm',targets[1-k])
+                      await asyncio.sleep(0.8)
+                  expected=[set(),set()]
+                  for i in range(10):
+                      for k,(x,p) in enumerate(peers):
+                          data=os.urandom(32)
+                          expected[1-k].add(data)
+                          x.sendto(data,targets[1-k])
+                      await asyncio.sleep(0.15)
+                  await asyncio.sleep(3)
+                  for k,(x,p) in enumerate(peers):
+                      while not p.queue.empty():
+                          data,addr=p.queue.get_nowait()
+                          if addr==targets[1-k]: expected[k].discard(data)
+                      print('Peer',k,'verified',10-len(expected[k]),'of 10')
+                  assert not any(expected),'Missing packets'
+              finally:
+                  for x,p in peers: x.close()
+                  await asyncio.sleep(0.5)
+          async def main():
+              failed=False
+              for tls in (True,False):
+                  print('Testing','TLS 443' if tls else 'UDP 3478')
+                  try: await asyncio.wait_for(test(tls),25)
+                  except Exception as e:
+                      print('Failed',type(e).__name__,str(e)[:100])
+                      failed=True
+              return int(failed)
+          raise SystemExit(asyncio.run(main()))
+          PY

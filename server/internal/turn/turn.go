@@ -33,14 +33,17 @@ func IssueCredentials(secret, host string, port, tlsPort int, ttl time.Duration,
 	_, _ = mac.Write([]byte(username))
 	password := base64.StdEncoding.EncodeToString(mac.Sum(nil))
 
+	uris := []string{fmt.Sprintf("turns:%s:%d?transport=tcp", host, tlsPort)}
+	if port > 0 && port <= 65535 {
+		uris = append(uris,
+			fmt.Sprintf("turn:%s:%d?transport=udp", host, port),
+			fmt.Sprintf("turn:%s:%d?transport=tcp", host, port),
+		)
+	}
 	return Credentials{
 		Username:   username,
 		Password:   password,
 		TTLSeconds: int(ttl.Seconds()),
-		URIs: []string{
-			fmt.Sprintf("turns:%s:%d?transport=tcp", host, tlsPort),
-			fmt.Sprintf("turn:%s:%d?transport=udp", host, port),
-			fmt.Sprintf("turn:%s:%d?transport=tcp", host, port),
-		},
+		URIs:       uris,
 	}, nil
 }

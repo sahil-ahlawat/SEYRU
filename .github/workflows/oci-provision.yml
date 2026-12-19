@@ -6,6 +6,10 @@ on:
         description: 'Provision both dedicated OCI hosts and configure TLS, SSH and UFW'
         type: boolean
         default: false
+      refresh:
+        description: 'Refresh only Coturn service override and verify relay'
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -54,5 +58,29 @@ jobs:
           EOF
             ssh "seyru-$role-admin" 'test "$(id -un)" = ubuntu && sudo -n true && . /etc/os-release && test "$ID" = ubuntu'
           done
-          bash scripts/oci/bootstrap.sh --api-pubkey-file "$d/api.pub" --turn-pubkey-file "$d/turn.pub" --enable-public-ssh --turn-public-ip 155.248.240.113
+          if [[ '${{ inputs.refresh }}' == true ]]; then
+            ssh seyru-turn-admin 'sudo install -m 0644 /dev/stdin /etc/systemd/system/coturn.service.d/override.conf && sudo systemctl daemon-reload && sudo systemctl restart coturn' < infra/oci/systemd/coturn-override.conf
+          else
+            bash scripts/oci/bootstrap.sh --api-pubkey-file "$d/api.pub" --turn-pubkey-file "$d/turn.pub" --enable-public-ssh --turn-public-ip 155.248.240.113
+          fi
+          ssh seyru-turn-admin 'sleep 3; sudo systemctl is-active coturn; sudo ss -lntu | grep -E ":(443|3478) " || true; sudo ufw status | grep -E "443|3478|49152" || true'
+          timeout 20 openssl s_client -connect coturn.varjiis.com:443 -servername coturn.varjiis.com -verify_hostname coturn.varjiis.com -verify_return_error -brief </dev/null
           bash scripts/oci/verify.sh --pre-deploy seyruu-api.varjiis.com coturn.varjiis.com
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends coturn >/dev/null
+          user="$(($(date +%s)+180)):seyru-check"
+          pass=$(ssh seyru-api-admin sudo python3 - "$user" <<'PY'
+          import base64, hmac, sys
+          secret=next(x.split('=',1)[1].strip() for x in open('/etc/seyru/api.env') if x.startswith('SEYRU_TURN_SECRET='))
+          print(base64.b64encode(hmac.digest(secret.encode(),sys.argv[1].encode(),'sha1')).decode())
+          PY
+          )
+          echo "::add-mask::$pass"
+          for proto in tls udp; do
+            opts=(-t -S -p 443)
+            if [[ $proto == udp ]]; then opts=(-p 3478); fi
+            echo "Testing $proto relay"
+            timeout 45 turnutils_uclient "${opts[@]}" -y -c -m 2 -n 5 -u "$user" -w "$pass" coturn.varjiis.com > "$d/result" 2>&1 || { grep -Ei 'error|timed out|failed' "$d/result" | tail -4; exit 1; }
+            grep -E 'tot_send_msgs|tot_recv_msgs|lost packets' "$d/result" | tail -4
+            grep -Eq 'tot_recv_msgs=[1-9]' "$d/result"
+          done

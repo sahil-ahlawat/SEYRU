@@ -1,5 +1,11 @@
 name: Seyru live TURN checks
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      check_udp:
+        type: boolean
+        default: false
+        description: Also probe UDP ingress and require UDP 3478 relay before enabling plain TURN
 permissions: {}
 jobs:
   relay:
@@ -8,8 +14,9 @@ jobs:
     timeout-minutes: 6
     steps:
       - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends python3-aioice >/dev/null
-      - name: Check both transports without restarting services
+      - name: Verify production TLS relay and any selected UDP checks
         env:
+          CHECK_UDP: ${{ inputs.check_udp }}
           API_KEY: ${{ secrets.API_SSH_KEY }}
           TURN_KEY: ${{ secrets.TURN_SSH_KEY }}
         shell: bash
@@ -24,6 +31,7 @@ jobs:
           remote() { ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=12 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$d/hosts" -i "$d/$1" "ubuntu@$2" "${@:3}"; }
           remote turn coturn.varjiis.com 'sudo systemctl is-active coturn && sudo grep -E "^(external-ip|relay-ip|listening-ip|allowed-peer-ip|denied-peer-ip)=" /run/seyru-coturn/active.conf'
           remote turn coturn.varjiis.com 'sudo iptables -S OUTPUT | grep -F 10.0.0.106 || true'
+          if [[ $CHECK_UDP == true ]]; then
           cat > "$d/stun.py" <<'PY'
           import socket, os, sys
           s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
@@ -43,21 +51,22 @@ jobs:
           else:
               print('UDP binding unavailable',sys.argv[1],port)
           PY
-          remote turn coturn.varjiis.com 'sudo ufw status | grep -E "3478|443"; command -v tcpdump || true'
-          for port in 3478 443; do
-            remote turn coturn.varjiis.com "sudo timeout 35 tcpdump -p -ni any -c 1 -s 64 'udp dst port $port and udp[12:4]=0x2112a442 and udp[16:4]=0x53595255' >/dev/null" 2>"$d/status" &
-            observer=$!
-            for i in {1..20}; do grep -q 'listening on' "$d/status" && break; sleep 0.5; done
-            remote api seyruu-api.varjiis.com python3 - coturn.varjiis.com "$port" < "$d/stun.py" &
-            sender=$!
-            python3 "$d/stun.py" coturn.varjiis.com "$port"
-            wait "$sender"
-            rc=0
-            wait "$observer" || rc=$?
-            if [[ $rc == 0 ]]; then echo "UDP $port reached VM before firewall";
-            elif [[ $rc == 124 ]] && grep -q 'listening on' "$d/status"; then echo "No test packet reached VM on UDP $port";
-            else echo "UDP $port observer unavailable ($rc)"; fi
-          done
+            remote turn coturn.varjiis.com 'sudo ufw status | grep -E "3478|443"; command -v tcpdump || true'
+            for port in 3478 443; do
+              remote turn coturn.varjiis.com "sudo timeout 35 tcpdump -p -ni any -c 1 -s 64 'udp dst port $port and udp[12:4]=0x2112a442 and udp[16:4]=0x53595255' >/dev/null" 2>"$d/status" &
+              observer=$!
+              for i in {1..20}; do grep -q 'listening on' "$d/status" && break; sleep 0.5; done
+              remote api seyruu-api.varjiis.com python3 - coturn.varjiis.com "$port" < "$d/stun.py" &
+              sender=$!
+              python3 "$d/stun.py" coturn.varjiis.com "$port"
+              wait "$sender"
+              rc=0
+              wait "$observer" || rc=$?
+              if [[ $rc == 0 ]]; then echo "UDP $port reached VM before firewall";
+              elif [[ $rc == 124 ]] && grep -q 'listening on' "$d/status"; then echo "No test packet reached VM on UDP $port";
+              else echo "UDP $port observer unavailable ($rc)"; fi
+            done
+          fi
           timeout 15 openssl s_client -connect coturn.varjiis.com:443 -servername coturn.varjiis.com -verify_hostname coturn.varjiis.com -verify_return_error -brief </dev/null
           user="$(($(date +%s)+240)):seyru-check"
           pass=$(remote api seyruu-api.varjiis.com sudo python3 - "$user" <<'PY'
@@ -108,7 +117,7 @@ jobs:
                   await asyncio.sleep(0.5)
           async def main():
               failed=False
-              for tls in (True,False):
+              for tls in ([True,False] if os.environ['CHECK_UDP']=='true' else [True]):
                   print('Testing','TLS 443' if tls else 'UDP 3478')
                   try: await asyncio.wait_for(test(tls),25)
                   except Exception as e:

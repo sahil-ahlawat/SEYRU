@@ -1,0 +1,42 @@
+name: Seyru OCI SSH preflight
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/oci-preflight.yml']
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main' && github.repository == 'sahil-ahlawat/SEYRU'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [API, TURN]
+    steps:
+      - name: Verify ubuntu SSH access without changing server settings
+        env:
+          HOST: ${{ secrets[format('{0}_DOMAIN', matrix.target)] }}
+          DEPLOY_KEY: ${{ secrets[format('{0}_SSH_KEY', matrix.target)] }}
+          TARGET: ${{ matrix.target }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          case "$TARGET:$HOST" in
+            API:seyruu-api.varjiis.com|TURN:coturn.varjiis.com) ;;
+            *) echo '::error::Unexpected deployment domain'; exit 1 ;;
+          esac
+          temp="$(mktemp -d "$RUNNER_TEMP/ssh-test.XXXXXXXX")"
+          trap 'rm -rf -- "$temp"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" > "$temp/key"
+          unset DEPLOY_KEY
+          ssh-keygen -y -P '' -f "$temp/key" >/dev/null
+          ssh -F /dev/null -T -o BatchMode=yes -o ConnectTimeout=12 -o ConnectionAttempts=1 \
+            -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -o ForwardAgent=no \
+            -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$temp/hosts" \
+            -i "$temp/key" "ubuntu@$HOST" 'id -un' | grep -Fx ubuntu >/dev/null
+          echo "Verified ubuntu access for $TARGET"

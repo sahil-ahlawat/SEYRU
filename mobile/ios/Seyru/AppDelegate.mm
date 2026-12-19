@@ -1,6 +1,9 @@
 #import "AppDelegate.h"
 
 #import <React/RCTBundleURLProvider.h>
+#import <AVFoundation/AVFoundation.h>
+#import <CallKit/CallKit.h>
+#import <PushKit/PushKit.h>
 #import "Seyru-Swift.h"
 
 @interface AppDelegate ()

@@ -127,7 +127,8 @@ test('bootstrap.sh, nginx config, and verify.sh enforce ACME webroot order, SSH 
   assert.ok(boot.includes('-o seyru -g seyru /var/lib/seyru'), 'Must grant seyru write access to DB/blob dir');
   assert.equal(/bash -s --[^\n]*(CAP_HMAC_HEX|TURN_SECRET_HEX)/.test(boot), false, 'Secrets must never pass as CLI arguments');
   assert.ok(boot.includes('/run/seyru-boot/secrets.env'), 'Secrets must transfer over SSH stdin');
-  assert.ok(boot.includes('seyru-pre-migration-'), 'Must back up legacy Nginx/WordPress before disabling');
+  assert.doesNotMatch(boot, /mysqldump|wp-config|var-www-listing|seyru-pre-migration-/);
+  assert.ok(boot.includes('disable_other_sites /etc/nginx'));
   assert.ok(boot.includes('SEYRU_TURN_TLS_PORT=443'), 'Must configure TURNS on TCP 443');
   assert.ok(boot.includes("ufw allow 443/tcp comment 'coturn TURNS TLS'"), 'Must allow TCP 443 on TURN VM');
 
@@ -153,4 +154,26 @@ test('all GitHub Actions workflow pins match 40-hex SHAs with release tags and z
   assert.equal(pkg.dependencies['react-native-svg'], '15.12.1', 'react-native-svg must stay pinned <= 15.12.1 for RN 0.76');
   const depBot = fs.readFileSync(path.join(repoRoot, '.github', 'dependabot.yml'), 'utf8');
   assert.ok(depBot.includes('react-native-svg') && depBot.includes('>= 15.13.0'));
+});
+
+test('Dedicated API host disables other sites once and preserves shared settings', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seyru-nginx-'));
+  try {
+    const boot = fs.readFileSync(path.join(repoRoot, 'scripts/oci/bootstrap.sh'), 'utf8');
+    const fn = boot.slice(boot.indexOf('disable_other_sites()'), boot.indexOf('disable_other_sites /etc/nginx'));
+    const run = () => execFileSync('bash', ['-eu', '-c', fn + 'disable_other_sites "$1"', 'test', root]);
+    for (const dir of ['sites-enabled', 'conf.d']) fs.mkdirSync(path.join(root, dir));
+    for (const name of ['seyruu-api.conf', 'seyru-acme-bootstrap.conf', 'legacy']) {
+      fs.symlinkSync('../sites-available/' + name, path.join(root, 'sites-enabled', name));
+    }
+    fs.writeFileSync(path.join(root, 'conf.d/site.conf'), 'server { listen 80; }');
+    fs.writeFileSync(path.join(root, 'conf.d/common.conf'), 'upstream api { server localhost:8443; }');
+    run();
+    run();
+    assert.deepEqual(fs.readdirSync(path.join(root, 'sites-enabled')).sort(), ['seyru-acme-bootstrap.conf', 'seyruu-api.conf']);
+    assert.deepEqual(fs.readdirSync(path.join(root, 'conf.d')), ['common.conf']);
+    assert.equal(fs.readdirSync(root).filter(n => n.startsWith('seyru-disabled.')).length, 1);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

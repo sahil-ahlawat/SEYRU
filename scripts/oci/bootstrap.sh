@@ -228,61 +228,28 @@ ufw allow 80/tcp comment 'ACME HTTP-01'
 ufw allow 443/tcp comment 'Seyru API HTTPS/WSS'
 ufw --force enable
 
-# Non-destructive backup & disable of obsolete WordPress / unrelated Nginx vhosts (preserves all data & databases)
-LEGACY_FOUND=0
-for se in /etc/nginx/sites-enabled/*; do
-  [ -e "$se" ] || [ -L "$se" ] || continue
-  base="$(basename "$se")"
-  case "$base" in
-    seyruu-api.conf|seyru-acme-bootstrap.conf) ;;
-    *) LEGACY_FOUND=1 ;;
-  esac
-done
-for cf in /etc/nginx/conf.d/*.conf; do
-  [ -f "$cf" ] || continue
-  if grep -qiE 'freelancingdiary|wordpress|wp-admin|default_server' "$cf"; then
-    LEGACY_FOUND=1
-  fi
-done
-if [ "$LEGACY_FOUND" -eq 1 ]; then
-  MIG_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-  BAK_DIR="/var/backups/seyru-pre-migration-${MIG_STAMP}"
-  install -d -m 0700 -o root -g root "$BAK_DIR" "$BAK_DIR/sites-enabled-disabled" "$BAK_DIR/conf.d-disabled"
-  cp -a /etc/nginx "$BAK_DIR/nginx"
-  if [ -d /var/www ]; then
-    find /var/www -maxdepth 3 -ls > "$BAK_DIR/var-www-listing.txt" 2>/dev/null || true
-    for wp_cfg in /var/www/*/wp-config.php /var/www/*/*/wp-config.php; do
-      if [ -f "$wp_cfg" ]; then
-        cp -a --parents "$wp_cfg" "$BAK_DIR/" 2>/dev/null || true
-      fi
-    done
-  fi
-  if command -v mysqldump >/dev/null 2>&1; then
-    mysqldump --all-databases --single-transaction --quick 2>/dev/null | gzip -c > "$BAK_DIR/databases.sql.gz" || true
-    [ -s "$BAK_DIR/databases.sql.gz" ] || rm -f "$BAK_DIR/databases.sql.gz"
-    [ -f "$BAK_DIR/databases.sql.gz" ] && chmod 0600 "$BAK_DIR/databases.sql.gz" || true
-  fi
-  for se in /etc/nginx/sites-enabled/*; do
-    [ -e "$se" ] || [ -L "$se" ] || continue
-    base="$(basename "$se")"
-    case "$base" in
-      seyruu-api.conf|seyru-acme-bootstrap.conf) ;;
-      *)
-        mv "$se" "$BAK_DIR/sites-enabled-disabled/$base"
-        echo "Disabled legacy Nginx site (backup preserved): $base -> $BAK_DIR/sites-enabled-disabled/$base"
-        ;;
+# Dedicated API host. Disable site definitions without touching application data.
+disable_other_sites() {
+  local root="$1" entry disabled=""
+  for entry in "$root"/sites-enabled/* "$root"/conf.d/*.conf; do
+    [ -f "$entry" ] || [ -L "$entry" ] || continue
+    case "$entry" in
+      "$root"/sites-enabled/seyruu-api.conf|"$root"/sites-enabled/seyru-acme-bootstrap.conf) continue ;;
+      "$root"/conf.d/*)
+        # Keep shared HTTP settings such as maps, rate limits and log formats.
+        if ! grep -Eq '(^|[;}])[[:space:]]*server[[:space:]]*([{]|$|#)' "$entry"; then
+          continue
+        fi ;;
     esac
-  done
-  for cf in /etc/nginx/conf.d/*.conf; do
-    [ -f "$cf" ] || continue
-    if grep -qiE 'freelancingdiary|wordpress|wp-admin|default_server' "$cf"; then
-      base="$(basename "$cf")"
-      mv "$cf" "$BAK_DIR/conf.d-disabled/$base"
-      echo "Disabled legacy Nginx conf.d (backup preserved): $base -> $BAK_DIR/conf.d-disabled/$base"
+    if [ -z "$disabled" ]; then
+      disabled="$(mktemp -d "$root/seyru-disabled.XXXXXXXX")"
+      mkdir "$disabled/sites-enabled" "$disabled/conf.d"
     fi
+    mv -- "$entry" "$disabled/${entry#"$root"/}"
+    echo "Disabled Nginx site: $entry"
   done
-  echo "Pre-migration backup preserved at: $BAK_DIR (existing WordPress files & databases were NOT deleted)."
-fi
+}
+disable_other_sites /etc/nginx
 
 if [ ! -f "/etc/letsencrypt/live/${API_DOM}/fullchain.pem" ]; then
   # Phase 1: HTTP-only ACME webroot config so Nginx serves /.well-known/acme-challenge/ BEFORE Certbot runs

@@ -1,0 +1,58 @@
+name: Seyru OCI provision
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Provision both dedicated OCI hosts and configure TLS, SSH and UFW'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: seyru-production-deploy
+  cancel-in-progress: false
+jobs:
+  provision:
+    if: github.ref == 'refs/heads/main' && inputs.confirm
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision API and TURN
+        env:
+          API_KEY: ${{ secrets.API_SSH_KEY }}
+          TURN_KEY: ${{ secrets.TURN_SSH_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p ~/.ssh
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          printf '%s\n' "$API_KEY" > "$d/api"
+          printf '%s\n' "$TURN_KEY" > "$d/turn"
+          unset API_KEY TURN_KEY
+          for role in api turn; do
+            ssh-keygen -y -P '' -f "$d/$role" | cut -d' ' -f1,2 > "$d/$role.pub"
+            name=seyruu-api.varjiis.com
+            if [[ $role == turn ]]; then name=coturn.varjiis.com; fi
+            cat >> ~/.ssh/config <<EOF
+          Host seyru-$role-admin
+            HostName $name
+            User ubuntu
+            IdentityFile $d/$role
+            BatchMode yes
+            IdentitiesOnly yes
+            StrictHostKeyChecking accept-new
+            UserKnownHostsFile $d/hosts
+            ConnectTimeout 15
+            ControlMaster auto
+            ControlPersist 5m
+            ControlPath $d/$role.sock
+          EOF
+            ssh "seyru-$role-admin" 'test "$(id -un)" = ubuntu && sudo -n true && . /etc/os-release && test "$ID" = ubuntu'
+          done
+          bash scripts/oci/bootstrap.sh --api-pubkey-file "$d/api.pub" --turn-pubkey-file "$d/turn.pub" --enable-public-ssh --turn-public-ip 155.248.240.113
+          bash scripts/oci/verify.sh --pre-deploy seyruu-api.varjiis.com coturn.varjiis.com

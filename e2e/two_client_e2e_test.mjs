@@ -90,6 +90,8 @@ test('Two-client Android <-> iOS E2EE lifecycle, media, relay TURN, and zero-can
       SEYRU_BLOB_DIR: blobDir,
       SEYRU_CAP_HMAC_KEY: 'e2e-test-hmac-key-32-bytes-minimum',
       SEYRU_TURN_SECRET: 'e2e-test-turn-secret',
+      // Exercise the optional multi-transport configuration in this isolated test.
+      SEYRU_TURN_ENABLE_PLAIN: 'true',
       SEYRU_TURN_HOST: 'coturn.varjiis.com',
       SEYRU_ATTESTATION_MODE: 'dev_isolated',
     },

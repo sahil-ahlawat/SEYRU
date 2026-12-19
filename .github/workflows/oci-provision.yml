@@ -59,11 +59,11 @@ jobs:
             ssh "seyru-$role-admin" 'test "$(id -un)" = ubuntu && sudo -n true && . /etc/os-release && test "$ID" = ubuntu'
           done
           if [[ '${{ inputs.refresh }}' == true ]]; then
-            ssh seyru-turn-admin 'sudo install -m 0644 /dev/stdin /etc/systemd/system/coturn.service.d/override.conf && sudo systemctl daemon-reload && sudo systemctl restart coturn' < infra/oci/systemd/coturn-override.conf
+            ssh seyru-turn-admin 'sudo install -m 0644 /dev/stdin /etc/systemd/system/coturn.service.d/override.conf && sudo systemctl daemon-reload && sudo systemctl restart --no-block coturn' < infra/oci/systemd/coturn-override.conf
           else
             bash scripts/oci/bootstrap.sh --api-pubkey-file "$d/api.pub" --turn-pubkey-file "$d/turn.pub" --enable-public-ssh --turn-public-ip 155.248.240.113
           fi
-          ssh seyru-turn-admin 'sleep 3; sudo systemctl is-active coturn; sudo ss -lntu | grep -E ":(443|3478) " || true; sudo ufw status | grep -E "443|3478|49152" || true'
+          ssh seyru-turn-admin 'sleep 8; sudo systemctl show coturn -p Type -p ActiveState -p SubState -p DropInPaths -p Result; sudo journalctl -u coturn -n 80 --no-pager | grep -Ei "fail|error|denied|timeout|bind|start|warning" | grep -Eiv "key|secret|pass|credential|user|token|[0-9a-f]{32}" | tail -15; sudo iptables -S INPUT | head -20; sudo ss -lntu | grep -E ":(443|3478) " || true; sudo ufw status | grep -E "443|3478|49152" || true'
           timeout 20 openssl s_client -connect coturn.varjiis.com:443 -servername coturn.varjiis.com -verify_hostname coturn.varjiis.com -verify_return_error -brief </dev/null
           bash scripts/oci/verify.sh --pre-deploy seyruu-api.varjiis.com coturn.varjiis.com
           sudo apt-get update -qq

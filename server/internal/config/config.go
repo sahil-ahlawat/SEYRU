@@ -69,6 +69,12 @@ type Config struct {
 }
 
 func LoadFromEnv() Config {
+	// Keep TLS as the only advertised transport until plain TURN is reachable.
+	// Existing hosts already set SEYRU_TURN_PORT, so require an explicit opt-in.
+	plainTurnPort := 0
+	if envBool("SEYRU_TURN_ENABLE_PLAIN", false) {
+		plainTurnPort = envInt("SEYRU_TURN_PORT", 3478)
+	}
 	syncMode := strings.ToUpper(envOr("SEYRU_SQLITE_SYNCHRONOUS", "FULL"))
 	if syncMode != "FULL" && syncMode != "NORMAL" {
 		syncMode = "FULL"
@@ -81,7 +87,7 @@ func LoadFromEnv() Config {
 		CapabilityHMAC:          []byte(envOr("SEYRU_CAP_HMAC_KEY", "dev-only-replace-with-32-byte-secret")),
 		TurnSecret:              envOr("SEYRU_TURN_SECRET", "dev-only-turn-secret-replace"),
 		TurnHost:                envOr("SEYRU_TURN_HOST", "coturn.varjiis.com"),
-		TurnPort:                envInt("SEYRU_TURN_PORT", 3478),
+		TurnPort:                plainTurnPort,
 		TurnTLSPort:             envInt("SEYRU_TURN_TLS_PORT", 443),
 		AttestationMode:         envOr("SEYRU_ATTESTATION_MODE", "health_only"),
 		AttestationProviderKey:  os.Getenv("SEYRU_ATTESTATION_PROVIDER_KEY"),

@@ -1,0 +1,44 @@
+name: Seyru live TURN checks
+on: workflow_dispatch
+permissions: {}
+jobs:
+  relay:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends coturn >/dev/null
+      - name: Check both transports without restarting services
+        env:
+          API_KEY: ${{ secrets.API_SSH_KEY }}
+          TURN_KEY: ${{ secrets.TURN_SSH_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          printf '%s\n' "$API_KEY" > "$d/api"
+          printf '%s\n' "$TURN_KEY" > "$d/turn"
+          unset API_KEY TURN_KEY
+          remote() { ssh -o BatchMode=yes -o IdentitiesOnly=yes -o ConnectTimeout=12 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$d/hosts" -i "$d/$1" "ubuntu@$2" "${@:3}"; }
+          remote turn coturn.varjiis.com 'sudo systemctl is-active coturn && sudo grep -E "^(external-ip|relay-ip|listening-ip|allowed-peer-ip|denied-peer-ip)=" /run/seyru-coturn/active.conf'
+          timeout 15 openssl s_client -connect coturn.varjiis.com:443 -servername coturn.varjiis.com -verify_hostname coturn.varjiis.com -verify_return_error -brief </dev/null
+          user="$(($(date +%s)+240)):seyru-check"
+          pass=$(remote api seyruu-api.varjiis.com sudo python3 - "$user" <<'PY'
+          import base64, hmac, sys
+          secret=next(x.split('=',1)[1].strip() for x in open('/etc/seyru/api.env') if x.startswith('SEYRU_TURN_SECRET='))
+          print(base64.b64encode(hmac.digest(secret.encode(),sys.argv[1].encode(),'sha1')).decode())
+          PY
+          )
+          echo "::add-mask::$pass"
+          failed=0
+          for proto in tls udp; do
+            opts=(-t -S -p 443)
+            if [[ $proto == udp ]]; then opts=(-p 3478); fi
+            echo "Testing $proto relay"
+            timeout 40 turnutils_uclient "${opts[@]}" -v -y -c -m 2 -n 5 -u "$user" -w "$pass" coturn.varjiis.com > "$d/result" 2>&1 || failed=1
+            grep -Ei 'relay addr|relay.*[0-9]+\.|error|timed out|failed|peer address|tot_send_msgs|tot_recv_msgs|lost packets' "$d/result" | grep -Eiv 'key|pass|secret|user|credential' | tail -16 || true
+            grep -Eq 'tot_recv_msgs=[1-9]' "$d/result" || failed=1
+          done
+          exit "$failed"

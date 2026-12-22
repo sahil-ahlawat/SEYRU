@@ -48,6 +48,8 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         onPurgeSensitiveState = {
             transientMasterKey?.fill(0)
             transientMasterKey = null
+            linkKeys?.fill(0)
+            linkKeys = null
             signalEngine.clearMemory()
             volatileMaxMessages.clear()
             volatileReplayIds.clear()
@@ -62,6 +64,72 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
 
     private val camera: Lazy<SeyruCameraGuard> = lazy { SeyruCameraGuard(reactContext, fsm) }
     private val cameraGuard: SeyruCameraGuard get() = camera.value
+
+    private var linkKeys: ByteArray? = null
+    private var linkGeneration = -1.0
+
+    @ReactMethod
+    fun webCompanion(op: String, payload: String, generation: Double, promise: Promise) {
+        if (op == "clear") {
+            linkKeys?.fill(0)
+            linkKeys = null
+            promise.resolve("")
+            return
+        }
+        if (requireUnlockedMasterKey(generation, promise) == null) return
+        try {
+            require(fsm.snapshot().mode == ProtectionMode.STANDARD && payload.length <= 16384)
+            val enc = Base64.getEncoder()
+            if (op == "begin") {
+                val room = payload.substringBefore('.')
+                require(room.matches(Regex("[0-9a-f]{32}")))
+                val raw = Base64.getUrlDecoder().decode(payload.substringAfter('.'))
+                require(raw.size == 65 && raw[0].toInt() == 4)
+                val gen = java.security.KeyPairGenerator.getInstance("EC")
+                gen.initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+                val pair = gen.generateKeyPair()
+                val pub = pair.public as java.security.interfaces.ECPublicKey
+                val point = java.security.spec.ECPoint(java.math.BigInteger(1, raw.copyOfRange(1,33)),java.math.BigInteger(1,raw.copyOfRange(33,65)))
+                val peer = java.security.KeyFactory.getInstance("EC").generatePublic(java.security.spec.ECPublicKeySpec(point,pub.params))
+                val kex = javax.crypto.KeyAgreement.getInstance("ECDH")
+                kex.init(pair.private)
+                kex.doPhase(peer,true)
+                val mac = javax.crypto.Mac.getInstance("HmacSHA256")
+                mac.init(javax.crypto.spec.SecretKeySpec(room.toByteArray(),"HmacSHA256"))
+                val prk = mac.doFinal(kex.generateSecret())
+                mac.init(javax.crypto.spec.SecretKeySpec(prk,"HmacSHA256"))
+                var previous = byteArrayOf()
+                val result = ByteArray(96)
+                for (i in 1..3) {
+                    previous = mac.doFinal(previous + "seyru-companion-v1".toByteArray() + i.toByte())
+                    previous.copyInto(result,(i-1)*32)
+                }
+                linkKeys?.fill(0)
+                linkKeys = result
+                linkGeneration = generation
+                val code = result.copyOfRange(64,68).joinToString("") { "%02X".format(it.toInt() and 255) }
+                val der = pub.encoded
+                promise.resolve(enc.encodeToString(der.copyOfRange(der.size-65,der.size)) + "." + code)
+                return
+            }
+            val keys = requireNotNull(linkKeys)
+            require(generation == linkGeneration)
+            val aes = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            if (op == "seal") {
+                aes.init(javax.crypto.Cipher.ENCRYPT_MODE,javax.crypto.spec.SecretKeySpec(keys,0,32,"AES"))
+                require(aes.iv.size == 12)
+                promise.resolve(enc.encodeToString(aes.iv + aes.doFinal(payload.toByteArray())))
+            } else {
+                require(op == "open")
+                val packet = Base64.getDecoder().decode(payload)
+                require(packet.size >= 28)
+                aes.init(javax.crypto.Cipher.DECRYPT_MODE,javax.crypto.spec.SecretKeySpec(keys,32,32,"AES"),javax.crypto.spec.GCMParameterSpec(128,packet,0,12))
+                promise.resolve(String(aes.doFinal(packet,12,packet.size-12), Charsets.UTF_8))
+            }
+        } catch (_: Exception) {
+            promise.reject("LINK_FAILED","Browser link unavailable")
+        }
+    }
 
     @ReactMethod
     fun confirmGuardFrame(generation: Double, state: String, promise: Promise) {

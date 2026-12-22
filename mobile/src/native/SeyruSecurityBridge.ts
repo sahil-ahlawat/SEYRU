@@ -10,6 +10,7 @@ import type {
 } from './types';
 
 export interface SeyruNativeModuleSpec {
+  webCompanion(op: 'begin' | 'seal' | 'open' | 'clear', payload: string, generation: number): Promise<string>;
   requestMediaPermission(kind: 'camera' | 'microphone' | 'notifications'): Promise<boolean>;
   confirmGuardFrame(generation: number, state: string): Promise<boolean>;
   getCapabilities(): Promise<DeviceCapabilities>;

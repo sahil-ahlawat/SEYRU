@@ -165,7 +165,9 @@ public final class SeyruViewerGuardFSM {
         return lockQueue.sync {
             let now = clockSeconds()
             if (state == .checking || state == .visible) && mode != .standard {
-                if now - lastFrameMono > Self.staleFrameCutoffSeconds {
+                // Cold camera startup is allowed only before the first frame and before reveal.
+                let cutoff = state == .checking && consecutiveSingleFaceFrames == 0 ? 6.0 : Self.staleFrameCutoffSeconds
+                if now - lastFrameMono > cutoff {
                     lockInternal(reason: .staleFrame)
                     return currentSnapshotLocked()
                 }

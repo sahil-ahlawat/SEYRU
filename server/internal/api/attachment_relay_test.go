@@ -106,14 +106,18 @@ func TestLiveAttachmentNoSpool(t *testing.T) {
 					t.Fatalf("%s returned %d, want %d", id, res.StatusCode, want)
 				}
 			}
+			// HTTP acceptance returns seq=0. The mux assigns a per-channel live
+			// sequence, independent of SQLite's durable cursor.
+			lastLive := make(map[*websocket.Conn]int64)
 			relay := func(to routeCreds, c *websocket.Conn, id string, raw []byte, ack bool) []byte {
 				t.Helper()
 				send(to, id, raw, true, http.StatusAccepted)
 				f := read(c, "envelope")
 				out, err := base64.StdEncoding.DecodeString(f.PayloadBase64)
-				if err != nil || !bytes.Equal(out, raw) || f.DeliveryID != id || !f.LiveOnly || !f.LiveRelay || f.Seq != 0 {
-					t.Fatalf("invalid live delivery for %s", id)
+				if err != nil || !bytes.Equal(out, raw) || f.DeliveryID != id || !f.LiveOnly || !f.LiveRelay || f.Seq <= lastLive[c] {
+					t.Fatalf("invalid live delivery for %s: seq=%d liveOnly=%t liveRelay=%t bytes=%d", id, f.Seq, f.LiveOnly, f.LiveRelay, len(out))
 				}
+				lastLive[c] = f.Seq
 				if ack {
 					write(c, map[string]any{"type": "ack", "requestId": "ack-"+id, "channel": f.Channel, "deliveryIds": []string{id}})
 					read(c, "ack_ok")

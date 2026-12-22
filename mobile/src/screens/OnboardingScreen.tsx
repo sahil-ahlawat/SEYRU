@@ -16,6 +16,9 @@ import type {
 interface OnboardingScreenProps {
   step: OnboardingStep;
   acceptedTerms: boolean;
+  busy: boolean;
+  alerts: boolean;
+  onAlerts: (enabled: boolean) => void;
   selectedMode: ProtectionMode;
   capabilities: DeviceCapabilities;
   error: NativeErrorPayload | null;
@@ -31,6 +34,9 @@ interface OnboardingScreenProps {
 export function OnboardingScreen({
   step,
   acceptedTerms,
+  busy,
+  alerts,
+  onAlerts,
   selectedMode,
   capabilities,
   error,
@@ -78,13 +84,13 @@ export function OnboardingScreen({
               {en.brand.subtitle}
             </Text>
             <Text style={styles.noteText} allowFontScaling maxFontSizeMultiplier={2.0}>
-              {en.onboarding.permissionPromptLater}
+              Create a private profile on this phone. Choose a face check with High or Maximum, or use Standard without the camera.
             </Text>
             <View style={styles.bottomCta}>
               <Button
                 testID="onboarding-setup-btn"
                 variant="primary"
-                title={en.onboarding.setupCta}
+                title="Create private profile"
                 onPress={() => onSetStep('consent')}
               />
             </View>
@@ -229,9 +235,15 @@ export function OnboardingScreen({
             })}
 
             <Button
+              compact
+              variant="ghost"
+              title={alerts ? 'Notifications enabled for setup · Turn off' : 'Allow notifications during setup (optional)'}
+              onPress={() => onAlerts(!alerts)}
+            />
+            <Button
               testID="onboarding-mode-continue"
               variant="primary"
-              disabled={!capabilities.biometricEnrolled}
+              disabled={busy || !capabilities.biometricEnrolled || (needsCameraDisclosure && !capabilities.frontCameraAvailable)}
               title={en.onboarding.continueAction}
               onPress={() => {
                 if (needsCameraDisclosure) {
@@ -248,18 +260,26 @@ export function OnboardingScreen({
           <View style={styles.section}>
             <View style={styles.card}>
               <Text style={styles.cardTitle} allowFontScaling maxFontSizeMultiplier={2.0}>
-                {en.onboarding.cameraConsentTitle}
+                Scan your face to finish setup
               </Text>
               <Text style={styles.cardBody} allowFontScaling maxFontSizeMultiplier={2.0}>
-                {en.onboarding.cameraConsentBody}
+                Hold your phone at eye level in good light. Confirm your device biometric, then look at the front camera alone.
+              </Text>
+              <Text style={styles.cardBody}>
+                Seyru counts faces on this device. It discards the frames and never saves or uploads a selfie or face template. Your device biometric verifies your identity. The camera only checks for one viewer.
+              </Text>
+              <Text style={styles.noteText}>
+                High and Maximum keep checking while protected screens are open and can use more battery.
               </Text>
             </View>
             <Button
               testID="onboarding-complete-btn"
               variant="primary"
-              title={en.onboarding.setupCta}
+              disabled={busy}
+              title={busy ? 'Follow the device prompt…' : 'Allow camera and scan face'}
               onPress={onCompleteSetup}
             />
+            <Button variant="ghost" disabled={busy} title="Choose another mode" onPress={() => onSetStep('mode_select')} />
           </View>
         ) : null}
       </ScrollView>

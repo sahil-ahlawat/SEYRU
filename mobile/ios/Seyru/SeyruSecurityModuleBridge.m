@@ -3,6 +3,9 @@
 
 @interface RCT_EXTERN_MODULE(SeyruSecurityModule, RCTEventEmitter)
 
+RCT_EXTERN_METHOD(requestMediaPermission:(NSString *)kind resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(confirmGuardFrame:(double)generation state:(NSString *)state resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+
 RCT_EXTERN_METHOD(getCapabilities:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 

@@ -1,3 +1,5 @@
+import AVFoundation
+import UserNotifications
 import CryptoKit
 import Foundation
 import LibSignalClient
@@ -81,19 +83,48 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
         let bio = keychain.checkCapabilities()
-        let frontCam = UIImagePickerController.isCameraDeviceAvailable(.front)
+        let frontCam = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) != nil
+        UNUserNotificationCenter.current().getNotificationSettings { settings in
         resolve([
             "biometricAvailable": bio.available,
             "biometricEnrolled": bio.enrolled,
             "biometricStrong": bio.strong,
             "frontCameraAvailable": frontCam,
-            "cameraPermissionGranted": false,
-            "micPermissionGranted": false,
-            "notificationPermissionGranted": false,
+            "cameraPermissionGranted": AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+            "micPermissionGranted": AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
+            "notificationPermissionGranted": settings.authorizationStatus == .authorized || settings.authorizationStatus == .provisional,
             "captureProtectionSupported": true,
             "integrityRiskSignal": false,
             "auditedProtocolLinked": NSClassFromString("LibSignalClient.PreKeyBundle") != nil || NSClassFromString("LibSignalClient.SessionRecord") != nil,
         ])
+        }
+    }
+
+    @objc
+    public func confirmGuardFrame(_ generation: Double, state: String, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        DispatchQueue.main.async {
+            let snap = self.fsm.snapshot()
+            let valid = UIApplication.shared.applicationState == .active && !UIScreen.main.isCaptured && Double(snap.sessionGeneration) == generation && snap.state.rawValue == state
+            if valid { SceneDelegate.setPrivacyCoverVisible(false) }
+            resolve(valid)
+        }
+    }
+
+    @objc
+    public func requestMediaPermission(_ kind: String, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        DispatchQueue.main.async {
+            if kind == "notifications" {
+                UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in resolve(granted) }
+                return
+            }
+            guard kind == "camera" || kind == "microphone" else { reject("INVALID_PERMISSION", "Unsupported permission", nil); return }
+            let media: AVMediaType = kind == "camera" ? .video : .audio
+            switch AVCaptureDevice.authorizationStatus(for: media) {
+            case .authorized: resolve(true)
+            case .notDetermined: AVCaptureDevice.requestAccess(for: media) { granted in resolve(granted) }
+            default: resolve(false)
+            }
+        }
     }
 
     @objc
@@ -153,15 +184,15 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         keychain.authenticateAndLoadOrCreateMasterKey(reason: "Unlock Seyru conversations") { result in
             switch result {
             case .success(let key):
+                guard self.fsm.onBiometricSuccess(callbackGeneration: gen, settingsOnly: settingsOnly) else {
+                    reject("STALE_SESSION", "Please unlock again", nil)
+                    return
+                }
                 self.transientMasterKey = key
-                self.fsm.onBiometricSuccess(callbackGeneration: gen, settingsOnly: settingsOnly)
                 let snap = self.fsm.snapshot()
                 if snap.state == .checking {
                     self.cameraGuard.start(generation: snap.sessionGeneration)
-                } else if snap.state == .visible {
-                    DispatchQueue.main.async {
-                        SceneDelegate.setPrivacyCoverVisible(false)
-                    }
+
                 }
                 resolve(snap.toDictionary())
             case .failure(let err):

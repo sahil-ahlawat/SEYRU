@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { AppState, BackHandler, Linking, Platform } from 'react-native';
+import { Alert, AppState, BackHandler, Linking, Platform } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SeyruSyncCoordinator } from './api/syncCoordinator';
 import {
@@ -64,6 +64,12 @@ export function App(): React.JSX.Element {
     });
   }
 
+  const guardRef = useRef(state.guard);
+  guardRef.current = state.guard;
+  const setupBusy = useRef(false);
+  const [resume, setResume] = useState(0);
+  const [alerts, setAlerts] = useState(false);
+  const [busy, setBusy] = useState(false);
   const lockNow = useCallback(
     async (reason: string) => {
       syncRef.current?.stopForeground();
@@ -75,9 +81,9 @@ export function App(): React.JSX.Element {
           dispatch({
             type: 'GUARD_UPDATED',
             guard: {
-              ...state.guard,
+              ...guardRef.current,
               state: 'LOCKED',
-              sessionGeneration: state.guard.sessionGeneration + 1,
+              sessionGeneration: guardRef.current.sessionGeneration + 1,
               lastReason: 'background',
             },
           });
@@ -86,7 +92,7 @@ export function App(): React.JSX.Element {
         dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) });
       }
     },
-    [state.guard],
+    [],
   );
 
   useEffect(() => {
@@ -116,7 +122,9 @@ export function App(): React.JSX.Element {
     });
 
     const appStateSub = AppState.addEventListener('change', (next) => {
-      if (next !== 'active') {
+      if (next === 'active') {
+        setResume((n) => n + 1);
+      } else if (next === 'background' || guardRef.current.state === 'VISIBLE') {
         void lockNow('background');
       }
     });
@@ -124,17 +132,45 @@ export function App(): React.JSX.Element {
     const blurSub =
       Platform.OS === 'android'
         ? AppState.addEventListener('blur', () => {
-            void lockNow('focus_lost');
+            if (guardRef.current.state === 'VISIBLE') void lockNow('focus_lost');
           })
         : null;
 
+    const focusSub = Platform.OS === 'android'
+      ? AppState.addEventListener('focus', () => setResume((n) => n + 1))
+      : null;
     return () => {
+      focusSub?.remove();
       cancelled = true;
       unsubGuard();
       appStateSub.remove();
       blurSub?.remove();
     };
   }, [lockNow]);
+
+  useEffect(() => {
+    if (!resume || !seyruBridge.isAvailable) return;
+    let live = true;
+    void seyruBridge.getCapabilities().then((caps) => {
+      if (live) dispatch({ type: 'CAPABILITIES_LOADED', capabilities: caps });
+    }).catch((err) => {
+      if (live) dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) });
+    });
+    return () => { live = false; };
+  }, [resume]);
+
+  // Wait for the replacement screen to commit. Native code also checks focus and generation.
+  useEffect(() => {
+    if (!seyruBridge.isAvailable || AppState.currentState !== 'active') return;
+    const guard = state.guard;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        void seyruBridge.confirmGuardFrame(guard).catch((err) =>
+          dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [state.guard, state.route.name, resume]);
 
   useEffect(() => {
     if (Platform.OS !== 'android') {
@@ -191,8 +227,36 @@ export function App(): React.JSX.Element {
     }
   }, []);
 
+  const ensureAccess = async (kind: 'camera' | 'microphone' | 'notifications') => {
+    const ok = await seyruBridge.requestMediaPermission(kind);
+    const capabilities = await seyruBridge.getCapabilities();
+    dispatch({ type: 'CAPABILITIES_LOADED', capabilities });
+    if (!ok && kind !== 'notifications') {
+      const message = kind === 'camera'
+        ? 'Allow camera access to continue, or choose Standard during setup.'
+        : 'Allow microphone access for audio.';
+      Alert.alert('Permission required', message, [
+        { text: 'Cancel', style: 'cancel' },
+        { text: 'Open settings', onPress: () => { void Linking.openSettings(); } },
+      ]);
+      throw new Error(message);
+    }
+  };
+
+  const withMedia = async (camera: boolean, mic: boolean) => {
+    if (camera) await ensureAccess('camera');
+    if (mic) await ensureAccess('microphone');
+    return seyruBridge;
+  };
+
   const handleCompleteSetup = async () => {
+    if (setupBusy.current || !state.acceptedTerms) return;
+    setupBusy.current = true;
+    setBusy(true);
+    dispatch({ type: 'SET_ERROR', error: null });
     try {
+      if (state.selectedMode !== 'standard') await ensureAccess('camera');
+      if (alerts) await ensureAccess('notifications');
       const snap = await seyruBridge.initializeIdentity(state.selectedMode, '2026-12-18');
       dispatch({ type: 'IDENTITY_INITIALIZED', guard: snap });
       if (snap.state === 'VISIBLE') {
@@ -200,11 +264,15 @@ export function App(): React.JSX.Element {
       }
     } catch (err) {
       dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) });
+    } finally {
+      setupBusy.current = false;
+      setBusy(false);
     }
   };
 
   const handleUnlock = async () => {
     try {
+      if (state.guard.mode !== 'standard') await ensureAccess('camera');
       const snap = await seyruBridge.requestUnlock();
       dispatch({ type: 'GUARD_UPDATED', guard: snap });
       if (snap.state === 'VISIBLE') {
@@ -280,6 +348,9 @@ export function App(): React.JSX.Element {
       return (
         <OnboardingScreen
           step={state.onboardingStep}
+          busy={busy}
+          alerts={alerts}
+          onAlerts={setAlerts}
           acceptedTerms={state.acceptedTerms}
           selectedMode={state.selectedMode}
           capabilities={state.capabilities}
@@ -296,7 +367,11 @@ export function App(): React.JSX.Element {
             dispatch({ type: 'NAVIGATE', route: { name: 'policy', topic } })
           }
           onOpenDeviceSettings={() => {
-            void Linking.openSettings();
+            if (Platform.OS === 'android') {
+              void Linking.sendIntent(Number(Platform.Version) >= 30 ? 'android.settings.BIOMETRIC_ENROLL' : 'android.settings.SECURITY_SETTINGS').catch(() => Linking.sendIntent('android.settings.SECURITY_SETTINGS')).catch(() => Linking.openSettings());
+            } else {
+              Alert.alert('Set up biometrics', 'Open Settings, then Face ID & Passcode or Touch ID & Passcode. Return to Seyru after enrollment.');
+            }
           }}
           onDismissError={() => dispatch({ type: 'SET_ERROR', error: null })}
         />
@@ -314,8 +389,8 @@ export function App(): React.JSX.Element {
           reducedMotion={state.reducedMotion}
           hapticsEnabled={state.hapticsEnabled}
           onChangeMode={(mode) => {
-            void seyruBridge
-              .setProtectionMode(mode, state.guard.sessionGeneration)
+            void withMedia(mode !== 'standard', false)
+              .then((bridge) => bridge.setProtectionMode(mode, state.guard.sessionGeneration))
               .then((snap) => dispatch({ type: 'GUARD_UPDATED', guard: snap }))
               .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
           }}
@@ -341,7 +416,7 @@ export function App(): React.JSX.Element {
       );
     }
 
-    if (r.name === 'call' && state.activeCall && state.activeCall.state !== 'ended') {
+    if (state.guard.state === 'VISIBLE' && r.name === 'call' && state.activeCall && state.activeCall.state !== 'ended') {
       const contact = findContact(r.routeId);
       const activeCall = state.activeCall;
       return (
@@ -350,8 +425,8 @@ export function App(): React.JSX.Element {
           mode={state.guard.mode}
           call={activeCall}
           onAccept={() => {
-            void seyruBridge
-              .acceptCall(activeCall.callHandle, state.guard.sessionGeneration)
+            void withMedia(activeCall.isVideo, true)
+              .then((bridge) => bridge.acceptCall(activeCall.callHandle, state.guard.sessionGeneration))
               .then((next) => dispatch({ type: 'CALL_UPDATED', call: next }))
               .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
           }}
@@ -378,12 +453,12 @@ export function App(): React.JSX.Element {
               .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
           }}
           onToggleVideo={() => {
-            void seyruBridge
-              .setCallVideoEnabled(
+            void withMedia(!activeCall.cameraEnabled, false)
+              .then((bridge) => bridge.setCallVideoEnabled(
                 activeCall.callHandle,
                 !activeCall.cameraEnabled,
                 state.guard.sessionGeneration,
-              )
+              ))
               .then((next) => dispatch({ type: 'CALL_UPDATED', call: next }))
               .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
           }}
@@ -591,13 +666,13 @@ export function App(): React.JSX.Element {
               .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
           }}
           onStartVoiceCall={() => {
-            void seyruBridge
-              .startCall(
+            void withMedia(false, true)
+              .then((bridge) => bridge.startCall(
                 r.routeId,
                 false,
                 state.guard.mode !== 'standard' ? true : !state.directConnectionEnabled && state.relayCallsDefault,
                 state.guard.sessionGeneration,
-              )
+              ))
               .then((call) => {
                 dispatch({ type: 'CALL_UPDATED', call });
                 dispatch({
@@ -608,13 +683,13 @@ export function App(): React.JSX.Element {
               .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
           }}
           onStartVideoCall={() => {
-            void seyruBridge
-              .startCall(
+            void withMedia(true, true)
+              .then((bridge) => bridge.startCall(
                 r.routeId,
                 true,
                 state.guard.mode !== 'standard' ? true : !state.directConnectionEnabled && state.relayCallsDefault,
                 state.guard.sessionGeneration,
-              )
+              ))
               .then((call) => {
                 dispatch({ type: 'CALL_UPDATED', call });
                 dispatch({
@@ -652,14 +727,14 @@ export function App(): React.JSX.Element {
     if (r.name === 'mediaShare') {
       const sendMediaKind = (kind: 'photo' | 'video' | 'picker', ttl: number, caption: string) => {
         setUploadProgress(0.25);
-        void seyruBridge
-          .captureAndSendMedia(
+        void withMedia(kind !== 'picker', kind === 'video')
+          .then((bridge) => bridge.captureAndSendMedia(
             r.routeId,
             kind,
             ttl,
             caption,
             state.guard.sessionGeneration,
-          )
+          ))
           .then((msg) => {
             setUploadProgress(null);
             dispatch({
@@ -678,15 +753,15 @@ export function App(): React.JSX.Element {
         <MediaShareScreen
           mode={state.guard.mode}
           cameraAvailable={state.capabilities.frontCameraAvailable}
-          micAvailable={state.capabilities.micPermissionGranted}
+          micAvailable={seyruBridge.isAvailable}
           uploadingProgress={uploadProgress}
           error={state.errorBanner}
           onCapturePhoto={(ttl, caption) => sendMediaKind('photo', ttl, caption)}
           onCaptureVideo={(caption) => sendMediaKind('video', 60, caption)}
           onPickMedia={(ttl, caption) => sendMediaKind('picker', ttl, caption)}
           onStartVoiceRecording={() => {
-            void seyruBridge
-              .startVoiceRecording(r.routeId, state.guard.sessionGeneration)
+            void withMedia(false, true)
+              .then((bridge) => bridge.startVoiceRecording(r.routeId, state.guard.sessionGeneration))
               .then(({ recordingHandle: handle }) => setRecordingHandle(handle))
               .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
           }}

@@ -162,7 +162,9 @@ class SeyruViewerGuardFSM(
     fun tickWatchdog(): GuardSnapshot {
         val now = clockMs()
         if ((state == GuardState.CHECKING || state == GuardState.VISIBLE) && mode != ProtectionMode.STANDARD) {
-            if (now - lastFrameMonoMs > STALE_FRAME_CUTOFF_MS) {
+            // A cold camera can take seconds to start. No content is visible in CHECKING.
+            val cutoff = if (state == GuardState.CHECKING && consecutiveSingleFaceFrames == 0) 6000L else STALE_FRAME_CUTOFF_MS
+            if (now - lastFrameMonoMs > cutoff) {
                 lock(GuardLossReason.STALE_FRAME)
                 return snapshot()
             }

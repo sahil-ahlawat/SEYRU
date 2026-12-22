@@ -10,6 +10,7 @@ import type {
 } from './types';
 
 export interface SeyruNativeModuleSpec {
+  mediaVault(op: string, payload: string, generation: number): Promise<string>;
   webCompanion(op: 'begin' | 'seal' | 'open' | 'clear', payload: string, generation: number): Promise<string>;
   requestMediaPermission(kind: 'camera' | 'microphone' | 'notifications'): Promise<boolean>;
   confirmGuardFrame(generation: number, state: string): Promise<boolean>;
@@ -50,7 +51,7 @@ export interface SeyruNativeModuleSpec {
   ): Promise<{ safetyCode: string; verified: boolean }>;
   prepareOutgoingSignalEnvelope(
     routeId: string,
-    kind: 'text' | 'receipt',
+    kind: 'text' | 'receipt' | 'attachment',
     bodyText: string,
     deliveryId: string,
     generation: number,
@@ -74,6 +75,7 @@ export interface SeyruNativeModuleSpec {
   ): Promise<{
     handled: boolean;
     message?: OpaqueMessageHandle;
+    attachment?: string;
     receiptForDeliveryId?: string;
     peerWriteRouteId?: string;
     peerWriteCapability?: string;
@@ -146,6 +148,11 @@ export class SeyruSecurityBridge {
 
   constructor(injected?: SeyruNativeModuleSpec) {
     this.module = injected ?? rawModule;
+  }
+
+  mediaVault(op: string, payload: string, generation: number): Promise<string> {
+    this.assertValidGeneration(generation);
+    return this.requireModule().mediaVault(op, payload, generation);
   }
 
   get isAvailable(): boolean {
@@ -348,7 +355,7 @@ export class SeyruSecurityBridge {
 
   async prepareOutgoingSignalEnvelope(
     routeId: string,
-    kind: 'text' | 'receipt',
+    kind: 'text' | 'receipt' | 'attachment',
     bodyText: string,
     deliveryId: string,
     generation: number,
@@ -390,6 +397,7 @@ export class SeyruSecurityBridge {
   ): Promise<{
     handled: boolean;
     message?: OpaqueMessageHandle;
+    attachment?: string;
     receiptForDeliveryId?: string;
     peerWriteRouteId?: string;
     peerWriteCapability?: string;

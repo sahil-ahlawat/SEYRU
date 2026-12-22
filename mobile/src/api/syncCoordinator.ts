@@ -9,6 +9,7 @@ import type { NetworkConnectivity } from '../state/appReducer';
 export interface SyncCoordinatorCallbacks {
   onConnectivityChanged?: (state: NetworkConnectivity) => void;
   onMessageUpdated?: (routeId: string, message: OpaqueMessageHandle) => void;
+  onAttachment?: (route: string, unread: boolean) => void;
   onRouteClosed?: (routeId: string, reason: string) => void;
   onSyncError?: (routeId: string, error: string) => void;
 }
@@ -38,6 +39,8 @@ export class SeyruSyncCoordinator {
   private ackQueue: Array<{ routeId: string; deliveryId: string }> = [];
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
 
+  // Keep only a short-lived opaque return destination across the OS file picker lock.
+  pickerReturn: {route: string; until: number} | null = null;
   private sessions = new Map<string, Promise<LiveMedia>>();
   private ticker: ReturnType<typeof setInterval> | null = null;
 
@@ -45,11 +48,15 @@ export class SeyruSyncCoordinator {
     const known = this.sessions.get(route);
     if (known) return known;
     const create = async () => {
-      const vault = (op: string, item?: Partial<Item>, index?: number) =>
-        this.bridge.mediaVault(op, JSON.stringify({route, item, index}), generation);
+      const vault = async (op: string, item?: Partial<Item>, index?: number) => {
+        if (op === 'pick') this.pickerReturn = {route, until: Date.now() + 120000};
+        const result = await this.bridge.mediaVault(op, JSON.stringify({route, item, index}), generation);
+        if (op === 'claim' && this.pickerReturn?.route === route) this.pickerReturn = null;
+        return result;
+      };
       const mode = await vault('mode');
       if (mode !== 'standard' && mode !== 'high' && mode !== 'maximum') throw Error('No secure chat');
-      const session = new LiveMedia(mode, vault, async (body, live, ttl) => {
+      const session: LiveMedia = new LiveMedia(mode, vault, async (body, live, ttl): Promise<void> => {
         const id = generateDeliveryId();
         const packet = await this.bridge.prepareOutgoingSignalEnvelope(route, 'attachment', body, id, generation);
         if (generation !== this.activeGeneration || !session.active) throw Error('Locked');
@@ -206,7 +213,11 @@ export class SeyruSyncCoordinator {
       if (gen !== this.activeGeneration) return;
       if (res.attachment) {
         const session = await this.media(env.routeId, gen);
+        const before = session.items.length;
         await session.receive(res.attachment, env.liveOnly);
+        if (!session.visible && before !== session.items.length && this.activeGeneration === gen) {
+          this.callbacks.onAttachment?.(env.routeId, session.items.some(x => x.state === 'pending'));
+        }
       }
       // Update durable cursor ONLY for SQLite-persisted envelopes; acknowledge server over /v1/mux
       // (zero extra HTTP / zero SQL writes for online live-relay messages!) after native decrypt succeeds.

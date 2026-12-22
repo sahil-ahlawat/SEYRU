@@ -1,179 +1,141 @@
-import React, { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Banner } from '../components/Banner';
-import { Button } from '../components/Button';
-import { ScreenShell } from '../components/ScreenShell';
-import { en } from '../i18n/en';
+import React, { useEffect, useReducer, useRef, useState } from 'react';
+import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import type { SeyruSyncCoordinator } from '../api/syncCoordinator';
+import { partBytes, type LiveMedia, type Transfer } from '../api/liveMedia';
 import { tokens } from '../theme/tokens';
-import type { NativeErrorPayload, ProtectionMode } from '../native/types';
 
-interface MediaShareScreenProps {
-  mode: ProtectionMode;
-  cameraAvailable: boolean;
-  micAvailable: boolean;
-  uploadingProgress: number | null;
-  error: NativeErrorPayload | null;
-  onCapturePhoto: (ttlSeconds: 5 | 10 | 30, caption: string) => void;
-  onCaptureVideo: (caption: string) => void;
-  onPickMedia: (ttlSeconds: 5 | 10 | 30, caption: string) => void;
-  onStartVoiceRecording: () => void;
-  onStopVoiceRecording: (caption: string) => void;
-  onCancelUpload: () => void;
-  onBack: () => void;
-  onLockNow: () => void;
-  onDismissError: () => void;
+type Props = { coordinator: SeyruSyncCoordinator; route: string; generation: number; pick: number };
+const photo = (a: Transfer) => ['jpg', 'jpeg', 'png'].includes(a.ext);
+const label = (a: Transfer) => photo(a) ? 'Photo' : a.ext.toUpperCase();
+const size = (bytes: number) => bytes < 1048576 ? Math.ceil(bytes / 1024) + ' KB' :
+  (bytes / 1048576).toFixed(1) + ' MB';
+
+function detail(a: Transfer) {
+  if (a.busy) return (a.out ? 'Sending ' : 'Downloading ') +
+    Math.min(99, Math.floor(a.next * partBytes * 100 / a.size)) + '%';
+  switch (a.state) {
+    case 'draft': return a.mode === 'maximum' ? 'Both of you must keep this chat open.' :
+      'Stays on your phone until they download it. Keep Seyru open.';
+    case 'sending': return 'Sending invitation…';
+    case 'retry': return a.mode === 'maximum' ? 'Both of you need this chat open.' : 'Couldn’t confirm delivery.';
+    case 'sent': return 'Waiting for download · Keep Seyru open';
+    case 'received': return a.once ? 'Opens once for 10 seconds' : 'Downloaded';
+    case 'delivered': return 'Downloaded by recipient';
+    case 'pending': return a.ready > Date.now() ? 'Ready to download' : 'Waiting for sender to reconnect';
+  }
 }
 
-export function MediaShareScreen({
-  mode,
-  cameraAvailable,
-  micAvailable,
-  uploadingProgress,
-  error,
-  onCapturePhoto,
-  onCaptureVideo,
-  onPickMedia,
-  onStartVoiceRecording,
-  onStopVoiceRecording,
-  onCancelUpload,
-  onBack,
-  onLockNow,
-  onDismissError,
-}: MediaShareScreenProps): React.JSX.Element {
-  const [ttl, setTtl] = useState<5 | 10 | 30>(5);
-  const [caption, setCaption] = useState('');
-  const [recording, setRecording] = useState(false);
+export function MediaShareScreen({ coordinator, route, generation, pick }: Props): React.JSX.Element | null {
+  const [session, setSession] = useState<LiveMedia | null>(null);
+  const [notice, setNotice] = useState('');
+  const [, refresh] = useReducer((n: number) => n + 1, 0);
+  const lastPick = useRef(0);
+  const picking = useRef(false);
+  useEffect(() => {
+    let mounted = true;
+    let current: LiveMedia | undefined;
+    void coordinator.media(route, generation).then(async s => {
+      if (!mounted) return;
+      current = s;
+      s.visible = true;
+      s.changed = refresh;
+      setSession(s);
+      s.tick(Date.now());
+      await s.claim();
+    }).catch(() => {
+      if (mounted && current) setNotice('Couldn’t open that file. Choose a smaller or supported file.');
+    });
+    return () => {
+      mounted = false;
+      if (current) {
+        current.changed = () => undefined;
+        current.visible = false;
+        for (const a of current.items) {
+          if (!a.out) { a.busy = false; a.ready = 0; a.probe = 0; }
+          if (a.state === 'draft' || a.mode === 'maximum') void current.remove(a, false).catch(() => undefined);
+        }
+        if (current.mode === 'maximum') coordinator.forgetMedia(route);
+      }
+    };
+  }, [coordinator, generation, route]);
 
+  useEffect(() => {
+    if (lastPick.current === pick) return;
+    lastPick.current = pick;
+    if (!session) {
+      setNotice('A verified secure connection is needed. No file was sent.');
+      return;
+    }
+    if (picking.current || session.items.some(a => a.state === 'draft')) return;
+    setNotice('');
+    picking.current = true;
+    void session.pick().catch(() => {
+      setNotice('Choose a JPG, PNG, MP4, MOV, M4A, MP3, PDF, DOCX, XLSX or PPTX up to ' +
+        (session.mode === 'maximum' ? '2 MB.' : '8 MB.'));
+    }).finally(() => { picking.current = false; });
+  }, [pick, session]);
+
+  if (!notice && !session?.items.length) return null;
+  const run = (work: Promise<unknown>) => {
+    setNotice('');
+    void work.then(result => {
+      if (result === 'saved') setNotice('Saved to Downloads.');
+    }).catch(() => setNotice('File unavailable. Check your connection and try again.'));
+  };
   return (
-    <ScreenShell
-      title={en.media.sheetTitle}
-      subtitle={`${en.media.metadataStripped} ${en.media.noAutoSave}`}
-      onBack={onBack}
-      onLockNow={onLockNow}
-    >
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        {error ? (
-          <Banner message={error.message} tone="danger" onDismiss={onDismissError} />
-        ) : null}
-
-        <View style={styles.card}>
-          <Text style={styles.label}>{en.media.timerLabel}</Text>
-          <View style={styles.timerRow}>
-            {([5, 10, 30] as const).map((sec) => {
-              const lockedMax = mode === 'maximum' && sec !== 5;
-              return (
-                <Button
-                  key={sec}
-                  compact
-                  disabled={lockedMax}
-                  variant={ttl === sec ? 'primary' : 'secondary'}
-                  title={`${sec}s`}
-                  onPress={() => setTtl(sec)}
-                  style={styles.flex}
-                />
-              );
-            })}
-          </View>
-          <TextInput
-            value={caption}
-            onChangeText={setCaption}
-            placeholder={en.media.captionPlaceholder}
-            placeholderTextColor={tokens.colors.muted}
-            autoComplete="off"
-            autoCorrect={false}
-            style={styles.input}
-          />
-        </View>
-
-        {uploadingProgress !== null ? (
-          <View style={styles.card}>
-            <Text style={styles.label}>
-              {en.media.uploading} {Math.round(uploadingProgress * 100)}%
-            </Text>
-            <Button
-              variant="danger"
-              title={en.media.cancelUpload}
-              onPress={onCancelUpload}
-            />
-          </View>
-        ) : (
-          <View style={styles.actions}>
-            <Button
-              variant="primary"
-              disabled={!cameraAvailable}
-              title={en.media.cameraPhoto}
-              onPress={() => onCapturePhoto(ttl, caption.trim())}
-            />
-            <Button
-              variant="secondary"
-              disabled={!cameraAvailable}
-              title={en.media.cameraVideo}
-              onPress={() => onCaptureVideo(caption.trim())}
-            />
-            <Button
-              variant="secondary"
-              title={en.media.systemPicker}
-              onPress={() => onPickMedia(ttl, caption.trim())}
-            />
-            {!recording ? (
-              <Button
-                variant="secondary"
-                disabled={!micAvailable}
-                title={`${en.media.voiceNote} (${en.media.tapToStart})`}
-                onPress={() => {
-                  setRecording(true);
-                  onStartVoiceRecording();
-                }}
-              />
-            ) : (
-              <Button
-                variant="primary"
-                title={en.media.tapToStop}
-                onPress={() => {
-                  setRecording(false);
-                  onStopVoiceRecording(caption.trim());
-                }}
-              />
-            )}
-          </View>
-        )}
-      </ScrollView>
-    </ScreenShell>
+    <View>
+      {notice ? <Pressable accessibilityRole="button" accessibilityLabel={notice + ' Dismiss'} onPress={() => setNotice('')}>
+        <Text style={styles.note}>{notice}  ×</Text>
+      </Pressable> : null}
+      {session ? <ScrollView style={styles.panel} horizontal showsHorizontalScrollIndicator={false}>
+        {session.items.slice().reverse().map(a => {
+          const draft = a.state === 'draft';
+          const canGet = a.state === 'pending' && !a.busy && a.ready > Date.now();
+          const remaining = Math.max(1, Math.ceil((a.until - Date.now()) / 60000));
+          const open = () => {
+            if (photo(a)) run(session.open(a));
+            else Alert.alert('Save outside Seyru?', 'Anyone with access to the saved copy can keep it after this chat expires or is deleted. Only open files you trust.', [
+              {text: 'Cancel', style: 'cancel'}, {text: 'Save a copy', onPress: () => run(session.open(a))},
+            ]);
+          };
+          return (
+            <View key={a.id} style={styles.card}>
+              <View style={styles.row}>
+                <Text style={styles.title}>{a.out ? 'You · ' : ''}{label(a)} · {size(a.size)}{a.once ? ' · Once' : ''}</Text>
+                <Pressable accessibilityRole="button" accessibilityLabel="Remove attachment"
+                  onPress={() => run(session.remove(a, a.state !== 'received' && a.state !== 'delivered'))}>
+                  <Text style={styles.remove}>×</Text>
+                </Pressable>
+              </View>
+              <Text accessibilityLiveRegion="polite" style={styles.note}>{detail(a)}</Text>
+              <View style={styles.row}>
+                {draft && photo(a) ? <Pressable accessibilityRole="switch" accessibilityState={{checked:a.once}}
+                  onPress={() => { a.once = !a.once; refresh(); }}>
+                  <Text style={styles.link}>{a.once ? '✓ View once' : 'View once'}</Text>
+                </Pressable> : <Text style={styles.note}>{remaining > 60 ? Math.ceil(remaining / 60) + 'h' : remaining + 'm'} left</Text>}
+                {draft || a.state === 'retry' || canGet || a.state === 'received' ?
+                  <Pressable accessibilityRole="button" style={styles.cta}
+                    onPress={() => a.out ? run(session.offer(a)) : canGet ? run(session.download(a)) : open()}>
+                    <Text style={styles.ctaText}>{a.out ? draft ? 'Send' : 'Retry' :
+                      canGet ? a.next ? 'Resume' : 'Download' : photo(a) ? a.once ? 'View once' : 'Open' : 'Save a copy'}</Text>
+                  </Pressable> : null}
+              </View>
+            </View>
+          );
+        })}
+      </ScrollView> : null}
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  scroll: {
-    gap: tokens.space.base,
-    paddingBottom: tokens.space.xl,
-  },
-  card: {
-    backgroundColor: tokens.colors.surface,
-    borderRadius: tokens.radius.panel,
-    padding: tokens.space.lg,
-    gap: tokens.space.md,
-  },
-  label: {
-    color: tokens.colors.text,
-    fontSize: tokens.type.body,
-    fontWeight: '700',
-  },
-  timerRow: {
-    flexDirection: 'row',
-    gap: tokens.space.sm,
-  },
-  input: {
-    backgroundColor: tokens.colors.ink,
-    color: tokens.colors.text,
-    borderRadius: tokens.radius.bubble,
-    paddingHorizontal: tokens.space.base,
-    paddingVertical: tokens.space.md,
-    fontSize: tokens.type.body,
-  },
-  actions: {
-    gap: tokens.space.md,
-  },
-  flex: {
-    flex: 1,
-  },
+  panel: {flexGrow: 0, maxHeight: 168},
+  card: {width: 276, marginRight: 8, paddingHorizontal: 14, paddingBottom: 8, borderRadius: 18, backgroundColor: tokens.colors.surface},
+  row: {flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 44},
+  title: {color: tokens.colors.text, fontWeight: '600', flexShrink: 1},
+  note: {color: tokens.colors.muted, fontSize: 13, paddingVertical: 3},
+  remove: {color: tokens.colors.muted, fontSize: 24, width: 44, textAlign: 'right', paddingVertical: 7},
+  link: {color: tokens.colors.mint, paddingVertical: 12},
+  cta: {backgroundColor: tokens.colors.mint, borderRadius: 16, paddingHorizontal: 16, paddingVertical: 12},
+  ctaText: {color: tokens.colors.onMint, fontWeight: '700'},
 });

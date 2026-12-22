@@ -1,3 +1,5 @@
+import type { SeyruSyncCoordinator } from '../api/syncCoordinator';
+import { MediaShareScreen } from './MediaShareScreen';
 import { BrowserLink } from './BrowserLink';
 import React, { useState } from 'react';
 import {
@@ -34,7 +36,7 @@ interface ChatScreenProps {
   onChangeDraft: (text: string) => void;
   onSendText: () => void;
   onRetryMessage: (messageHandle: string) => void;
-  onOpenAttachmentSheet: () => void;
+  coordinator: SeyruSyncCoordinator | null;
   onOpenViewOnceMedia: (messageHandle: string) => void;
   onStartVoiceCall: () => void;
   onStartVideoCall: () => void;
@@ -75,7 +77,7 @@ export function ChatScreen({
   onChangeDraft,
   onSendText,
   onRetryMessage,
-  onOpenAttachmentSheet,
+  coordinator,
   onOpenViewOnceMedia,
   onStartVoiceCall,
   onStartVideoCall,
@@ -86,6 +88,7 @@ export function ChatScreen({
 }: ChatScreenProps): React.JSX.Element {
   const [confirmMediaHandle, setConfirmMediaHandle] = useState<string | null>(null);
 
+  const [pick, setPick] = useState(0);
   const trustLine = contact.identityChanged
     ? en.chat.unverifiedStatus
     : mode === 'maximum'
@@ -223,13 +226,17 @@ export function ChatScreen({
           }}
         />
 
+        {coordinator && !contact.blocked && !contact.identityChanged ? (
+          <MediaShareScreen key={contact.routeId + generation} coordinator={coordinator}
+            route={contact.routeId} generation={generation} pick={pick} />
+        ) : null}
         <View style={styles.composerRow}>
           <Button
             variant="secondary"
             accessibilityLabel={en.chat.attachLabel}
             title="+"
             disabled={contact.blocked || contact.identityChanged}
-            onPress={onOpenAttachmentSheet}
+            onPress={() => setPick(n => n + 1)}
             style={styles.iconBtn}
           />
           <TextInput

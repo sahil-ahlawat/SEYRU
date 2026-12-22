@@ -13,7 +13,7 @@ echo "=== [2/8] Secret & credential scan ==="
 bash scripts/secret-scan.sh
 
 echo "=== [3/8] Reference gate tests ==="
-node --test reference/gate.test.mjs
+node --test reference/gate.test.mjs e2e/companion.test.mjs
 
 echo "=== [4/8] Go vet, unit, crypto vector & API integration tests ==="
 GOTOOLCHAIN=local "$GO_BIN" -C server vet ./...

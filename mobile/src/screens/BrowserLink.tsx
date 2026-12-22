@@ -32,8 +32,8 @@ export function BrowserLink({ generation, messages, draft, onDraft }: Props): Re
     if (link !== current.current) return;
     current.current = null;
     if (link) {
-      clearInterval(link.beat);
-      clearTimeout(link.expiry);
+      if (link.beat !== undefined) clearInterval(link.beat);
+      if (link.expiry !== undefined) clearTimeout(link.expiry);
       link.ws.close();
       void run('clear').catch(() => undefined);
     }
@@ -120,7 +120,7 @@ export function BrowserLink({ generation, messages, draft, onDraft }: Props): Re
       <Button compact title="Codes match · Approve" onPress={() => {
         const link = current.current;
         if (!link || link.ws.readyState !== 1) return;
-        clearTimeout(link.expiry);
+        if (link.expiry !== undefined) clearTimeout(link.expiry);
         link.approved = true;
         setPhase('linked');
       }} />

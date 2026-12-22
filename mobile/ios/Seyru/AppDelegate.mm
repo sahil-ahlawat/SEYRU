@@ -34,7 +34,7 @@
 - (void)applicationDidEnterBackground:(UIApplication *)application
 {
   [SceneDelegate setPrivacyCoverVisible:YES];
-  [super applicationDidEnterBackground:application];
+  // RCTAppDelegate does not guarantee this optional UIApplicationDelegate callback.
 }
 
 - (NSURL *)sourceURLForBridge:(RCTBridge *)bridge

@@ -59,7 +59,7 @@ export function isPermittedApiPath(pathname: string): boolean {
 // Accept only a bare ASCII origin and construct requests from validated parts.
 export function validateApiBaseUrl(rawUrl: string, allowLocalTest = false) {
   const match = /^(https?:|wss?:)\/\/([a-zA-Z0-9.-]+)(?::([1-9][0-9]{0,4}))?\/?$/.exec(rawUrl);
-  if (!match || match[0] !== rawUrl || Number(match[3]) > 65535) {
+  if (!match || !match[1] || !match[2] || match[0] !== rawUrl || Number(match[3]) > 65535) {
     throw new Error('Malformed API endpoint URL.');
   }
   const protocol = match[1];

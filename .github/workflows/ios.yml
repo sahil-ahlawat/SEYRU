@@ -49,9 +49,21 @@ jobs:
 
       - name: Install CocoaPods
         working-directory: mobile/ios
+        timeout-minutes: 18
+        env:
+          COCOAPODS_DISABLE_STATS: "true"
         run: |
-          rm -rf ~/Library/Developer/Xcode/DerivedData/*
-          pod install --repo-update
+          set -euo pipefail
+          # Scope timeouts to this step. Preserve the original pod URLs and checksums.
+          export CURL_HOME="$(mktemp -d)"
+          trap 'rm -rf "$CURL_HOME"' EXIT
+          printf '%s\n' 'connect-timeout = 20' 'speed-limit = 4096' 'speed-time = 45' 'max-time = 300' > "$CURL_HOME/.curlrc"
+          export GIT_HTTP_LOW_SPEED_LIMIT=4096 GIT_HTTP_LOW_SPEED_TIME=45
+          for attempt in 1 2; do
+            echo "Installing iOS dependencies (attempt $attempt)"
+            if pod install --verbose; then exit 0; fi
+          done
+          exit 1
 
       - name: Build Seyru for iOS Simulator
         working-directory: mobile/ios

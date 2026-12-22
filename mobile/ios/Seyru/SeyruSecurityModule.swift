@@ -1,3 +1,5 @@
+import UniformTypeIdentifiers
+import ImageIO
 import AVFoundation
 import UserNotifications
 import CryptoKit
@@ -41,6 +43,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                 self?.volatileReplayIds.removeAll()
                 self?.deliveryToHandleMap.removeAll()
                 self?.activeLiveRoutes.removeAll()
+                self?.clearLive()
                 self?.activeMediaViews.removeAll()
                 self?.cameraGuard.stop()
                 DispatchQueue.main.async {
@@ -101,6 +104,283 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             "auditedProtocolLinked": NSClassFromString("LibSignalClient.PreKeyBundle") != nil || NSClassFromString("LibSignalClient.SessionRecord") != nil,
         ])
         }
+    }
+
+    private struct Parcel: Codable {
+        var info: Data
+        var bytes: Data
+        var meta: [String: Any] { (try? JSONSerialization.jsonObject(with: info)) as? [String: Any] ?? [:] }
+    }
+    private var root: URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("live-v1")
+    }
+    private var ram: [String: Parcel] = [:]
+    private var sending: Parcel?
+    private var partial: Parcel?
+    private var expected = -1
+    private let part = 16384
+    private let invalid = URLError(.cannotDecodeContentData)
+    private var selected: (String, URL)?
+    private var picker: FileChoice?
+    private weak var preview: UIImageView?
+
+    private func clearLive() {
+        ram.removeAll()
+        partial = nil
+        sending = nil
+        expected = -1
+        DispatchQueue.main.async { self.preview?.removeFromSuperview() }
+    }
+    private func allowedMedia(_ route: String, _ key: Data) throws -> String {
+        guard let c = database?.listContacts().first(where: { $0.routeId == route }),
+              c.verified, !c.identityChanged, !c.blocked,
+              let caps = signalEngine?.loadRouteCaps(masterKey: key, routeId: route) else { throw invalid }
+        let modes = [c.strictestMode, caps.mode, fsm.snapshot().mode.rawValue]
+        if modes.contains("maximum") {
+            guard activeLiveRoutes.contains(route) else { throw invalid }
+            return "maximum"
+        }
+        return modes.contains("high") ? "high" : "standard"
+    }
+    private func path(_ id: String) throws -> URL {
+        guard id.utf8.count == 32, id.allSatisfy({ "0123456789abcdef".contains($0) }) else { throw invalid }
+        return root.appendingPathComponent(id)
+    }
+    private func persist(_ p: Parcel, _ key: Data) throws {
+        guard let id = p.meta["id"] as? String, let db = database else { throw invalid }
+        let url = try path(id)
+        if p.meta["mode"] as? String == "maximum" {
+            guard ram.count < 6 || ram[id] != nil else { throw invalid }
+            ram[id] = p
+            return
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        let others = try fm.contentsOfDirectory(at: root, includingPropertiesForKeys: [.fileSizeKey]).filter { $0 != url }
+        var used = 0
+        for other in others {
+            let values = try other.resourceValues(forKeys: [.fileSizeKey])
+            used += values.fileSize ?? 0
+        }
+        guard others.count < 32, used + p.bytes.count <= 50331648 else { throw invalid }
+        let raw = try PropertyListEncoder().encode(p)
+        let sealed = try db.seal(masterKey: key, plaintext: raw)
+        try sealed.write(to: url, options: [.atomic, .completeFileProtection])
+    }
+    private func loadParcel(_ id: String, _ key: Data) throws -> Parcel {
+        if let p = ram[id] { return p }
+        guard let db = database else { throw invalid }
+        let raw = try db.unseal(masterKey: key, combined: Data(contentsOf: path(id)))
+        let p = try PropertyListDecoder().decode(Parcel.self, from: raw)
+        guard p.meta["id"] as? String == id else { throw invalid }
+        return p
+    }
+    private func discard(_ id: String) {
+        ram.removeValue(forKey: id)
+        if let url = try? path(id) { try? FileManager.default.removeItem(at: url) }
+        if sending?.meta["id"] as? String == id { sending = nil }
+        if partial?.meta["id"] as? String == id { partial = nil; expected = -1 }
+    }
+    private var wallTime: Double { Date().timeIntervalSince1970 * 1000 }
+    private func sweep(_ route: String, _ key: Data, _ mode: String, erase: Bool) throws -> String {
+        var rows: [[String: Any]] = []
+        let ids = (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? []
+        for id in ids + Array(ram.keys) {
+            guard let m = try? loadParcel(id, key).meta else { continue }
+            let same = m["route"] as? String == route
+            if (m["until"] as? Double ?? 0) <= wallTime || (erase && same) || (same && m["draft"] as? Bool == true) { discard(id) }
+            else if same && m["mode"] as? String == mode && m["draft"] as? Bool != true { rows.append(m) }
+        }
+        return String(decoding: try JSONSerialization.data(withJSONObject: rows), as: UTF8.self)
+    }
+    private func parcelFor(_ id: String, _ route: String, _ mode: String, _ key: Data) throws -> Parcel {
+        let p: Parcel
+        if let prev = sending, prev.meta["id"] as? String == id { p = prev }
+        else { p = try loadParcel(id, key) }
+        guard p.meta["route"] as? String == route, p.meta["mode"] as? String == mode,
+              (p.meta["until"] as? Double ?? 0) > wallTime else { throw invalid }
+        return p
+    }
+    private func mediaBody(_ route: String, _ text: String, _ key: Data, incoming: Bool, live: Bool) throws -> String {
+        let mode = try allowedMedia(route, key)
+        guard var f = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              let id = f["id"] as? String else { throw invalid }
+        _ = try path(id)
+        if f["t"] as? String != "data" {
+            guard f["bytes"] == nil, text.utf8.count <= 512 else { throw invalid }
+            return text
+        }
+        guard let i = f["i"] as? Int, (0..<512).contains(i) else { throw invalid }
+        let start = i * part
+        if incoming {
+            guard live, expected == i, partial?.bytes.count == start,
+                  partial?.meta["id"] as? String == id, partial?.meta["route"] as? String == route,
+                  partial?.meta["mode"] as? String == mode,
+                  (partial?.meta["until"] as? Double ?? 0) > wallTime,
+                  let size = partial?.meta["size"] as? Int,
+                  let b = f["bytes"] as? String, let chunk = Data(base64Encoded: b),
+                  chunk.count == min(part, size - start) else { throw invalid }
+            partial?.bytes.append(chunk)
+            expected = -1
+            f = ["t":"data","i":i,"id":id]
+        } else {
+            let p = try parcelFor(id, route, mode, key)
+            guard p.meta["out"] as? Bool == true, p.meta["draft"] as? Bool != true, start < p.bytes.count else { throw invalid }
+            sending = p
+            f["bytes"] = p.bytes.subdata(in: start..<min(start + part, p.bytes.count)).base64EncodedString()
+        }
+        return String(decoding: try JSONSerialization.data(withJSONObject: f), as: UTF8.self)
+    }
+    private final class FileChoice: NSObject, UIDocumentPickerDelegate {
+        let done: (URL?) -> Void
+        init(_ callback: @escaping (URL?) -> Void) { done = callback; super.init() }
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) { done(urls.first) }
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { done(nil) }
+    }
+    private var window: UIWindow? {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap { $0.windows }.first { $0.isKeyWindow }
+    }
+    private func choose(_ route: String, _ folder: Bool, _ generation: Double,
+                        _ resolve: @escaping RCTPromiseResolveBlock, _ reject: @escaping RCTPromiseRejectBlock) {
+        DispatchQueue.main.async {
+            guard let vc = self.window?.rootViewController, self.picker == nil,
+                  self.fsm.isVisible(expectedGeneration: UInt64(max(0, generation))) else {
+                reject("MEDIA_UNAVAILABLE", "Unlock to select a file", nil)
+                return
+            }
+            let sheet = UIDocumentPickerViewController(forOpeningContentTypes: folder ? [.folder] : [.data], asCopy: false)
+            let choice = FileChoice { url in
+                if let url = url { self.selected = (route, url) }
+                self.picker = nil
+                resolve("")
+            }
+            self.picker = choice
+            sheet.delegate = choice
+            vc.present(sheet, animated: true)
+        }
+    }
+    private func showPicture(_ p: Parcel, _ gen: Double) throws {
+        guard let source = CGImageSourceCreateWithData(p.bytes as CFData, nil),
+              let img = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 2048
+              ] as CFDictionary) else { throw invalid }
+        DispatchQueue.main.async {
+            guard let host = self.window?.rootViewController?.view,
+                  self.fsm.isVisible(expectedGeneration: UInt64(max(0, gen))) else { return }
+            let view = UIImageView(image: UIImage(cgImage: img))
+            view.frame = host.bounds
+            view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            view.contentMode = .scaleAspectFit
+            view.backgroundColor = .black
+            view.isUserInteractionEnabled = true
+            view.accessibilityLabel = "Photo. Tap to close"
+            view.addGestureRecognizer(UITapGestureRecognizer(target: view, action: #selector(UIView.removeFromSuperview)))
+            self.preview?.removeFromSuperview()
+            host.addSubview(view)
+            self.preview = view
+            let seconds = p.meta["once"] as? Bool == true ? 10.0 : 60.0
+            DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak view] in view?.removeFromSuperview() }
+        }
+    }
+    @objc
+    public func mediaVault(_ op: String, payload: String, generation: Double, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        guard let key = requireUnlockedKey(generation: generation, reject: reject) else { return }
+        do {
+            guard let args = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any],
+                  let route = args["route"] as? String else { throw invalid }
+            var m = args["item"] as? [String: Any] ?? [:]
+            let mode = try allowedMedia(route, key)
+            let id = m["id"] as? String ?? ""
+            var result = ""
+            switch op {
+            case "mode": result = mode
+            case "list": result = try sweep(route, key, mode, erase: false)
+            case "pick": choose(route, false, generation, resolve, reject); return
+            case "claim":
+                if let (r, url) = selected, r == route {
+                    selected = nil
+                    let access = url.startAccessingSecurityScopedResource()
+                    defer { if access { url.stopAccessingSecurityScopedResource() } }
+                    let ext = url.pathExtension.lowercased()
+                    let limit = mode == "maximum" ? 2097152 : 8388608
+                    guard ["jpg","jpeg","png","mp4","mov","m4a","mp3","pdf","docx","xlsx","pptx"].contains(ext),
+                          let input = InputStream(url: url) else { throw invalid }
+                    input.open()
+                    defer { input.close() }
+                    var buf = [UInt8](repeating: 0, count: part)
+                    var bytes = Data()
+                    while true {
+                        let n = input.read(&buf, maxLength: part)
+                        guard n >= 0, bytes.count + n <= limit else { throw invalid }
+                        if n == 0 { break }
+                        bytes.append(contentsOf: buf.prefix(n))
+                    }
+                    guard !bytes.isEmpty, fsm.isVisible(expectedGeneration: UInt64(max(0, generation))) else { throw invalid }
+                    m["id"] = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+                    m["mode"] = mode; m["out"] = true; m["draft"] = true; m["route"] = route
+                    m["ext"] = ext; m["once"] = false; m["size"] = bytes.count
+                    let info = try JSONSerialization.data(withJSONObject: m)
+                    try persist(Parcel(info: info, bytes: bytes), key)
+                    result = String(decoding: info, as: UTF8.self)
+                }
+            case "store":
+                guard m["mode"] as? String == mode else { throw invalid }
+                m["route"] = route
+                var bytes = Data()
+                if m["out"] as? Bool == true {
+                    let p = try parcelFor(id, route, mode, key)
+                    guard p.meta["out"] as? Bool == true else { throw invalid }
+                    bytes = p.bytes
+                } else {
+                    let target = try path(id)
+                    guard !FileManager.default.fileExists(atPath: target.path), ram[id] == nil else { throw invalid }
+                }
+                try persist(Parcel(info: JSONSerialization.data(withJSONObject: m), bytes: bytes), key)
+            case "expect":
+                guard let i = args["index"] as? Int, (0..<512).contains(i) else { throw invalid }
+                if i == 0 {
+                    let p = try parcelFor(id, route, mode, key)
+                    guard p.meta["out"] as? Bool == false, p.meta["complete"] as? Bool != true else { throw invalid }
+                    partial = p
+                }
+                guard partial?.meta["id"] as? String == id, i * part == partial?.bytes.count else { throw invalid }
+                expected = i
+            case "complete":
+                guard var p = partial, p.meta["id"] as? String == id, p.meta["route"] as? String == route,
+                      p.bytes.count == p.meta["size"] as? Int else { throw invalid }
+                var info = p.meta
+                info["complete"] = true
+                p.info = try JSONSerialization.data(withJSONObject: info)
+                try persist(p, key)
+                partial = nil
+            case "open":
+                let p = try parcelFor(id, route, mode, key)
+                guard p.meta["complete"] as? Bool == true, let ext = p.meta["ext"] as? String else { throw invalid }
+                if ["jpg","jpeg","png"].contains(ext) {
+                    try showPicture(p, generation)
+                    if p.meta["once"] as? Bool == true { discard(id) }
+                } else {
+                    guard p.meta["once"] as? Bool == false else { throw invalid }
+                    choose("save:\(route):\(id)", true, generation, resolve, reject)
+                    return
+                }
+            case "export":
+                if let (r, url) = selected, r == "save:\(route):\(id)" {
+                    selected = nil
+                    let p = try parcelFor(id, route, mode, key)
+                    guard p.meta["complete"] as? Bool == true, p.meta["once"] as? Bool == false,
+                          let ext = p.meta["ext"] as? String, url.startAccessingSecurityScopedResource() else { throw invalid }
+                    defer { url.stopAccessingSecurityScopedResource() }
+                    try p.bytes.write(to: url.appendingPathComponent("Seyru-\(id.prefix(8)).\(ext)"), options: .withoutOverwriting)
+                }
+            case "drop":
+                if (try? loadParcel(id, key).meta["route"] as? String) == route { discard(id) }
+            default: throw invalid
+            }
+            resolve(result)
+        } catch { reject("MEDIA_UNAVAILABLE", "File unavailable or unsupported", nil) }
     }
 
     private var linkKeys: Data?
@@ -460,6 +740,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             reject("STALE_SESSION", "Session locked or stale", nil)
             return
         }
+        if let key = transientMasterKey { _ = try? sweep(routeId, key, "", erase: true) }
         database?.setBlocked(routeId: routeId, blocked: true)
         resolve(nil)
     }
@@ -490,6 +771,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             reject("STALE_SESSION", "Session locked or stale", nil)
             return
         }
+        if let key = transientMasterKey { _ = try? sweep(routeId, key, "", erase: true) }
         database?.removeContact(routeId: routeId)
         resolve(nil)
     }
@@ -505,6 +787,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             reject("STALE_SESSION", "Session locked or stale", nil)
             return
         }
+        if let key = transientMasterKey { _ = try? sweep(routeId, key, "", erase: true) }
         database?.clearAllForRoute(routeId: routeId)
         resolve(nil)
     }
@@ -547,6 +830,8 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         resolver resolve: @escaping RCTPromiseResolveBlock,
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
+        let liveIds = ram.filter { $0.value.meta["route"] as? String == routeId }.map { $0.key }
+        for id in liveIds { discard(id) }
         activeLiveRoutes.remove(routeId)
         volatileMaxMessages.removeValue(forKey: routeId)
         database?.clearReadIncoming(routeId: routeId)
@@ -671,16 +956,17 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             return
         }
         let liveOnly = isMaximumRoute(routeId)
-        if liveOnly && kind != "text" && kind != "receipt" {
+        if liveOnly && kind != "text" && kind != "receipt" && kind != "attachment" {
             reject("UNSUPPORTED_LIVE_MEDIA", "Maximum mode allows ephemeral text only", nil)
             return
         }
         do {
+            let body = kind == "attachment" ? try mediaBody(routeId, bodyText, key, incoming: false, live: liveOnly) : bodyText
             let wire = try engine.encryptOutgoing(
                 masterKey: key,
                 routeId: routeId,
                 kind: kind,
-                bodyText: bodyText,
+                bodyText: body,
                 deliveryId: deliveryId
             )
             let handle = UUID().uuidString
@@ -824,6 +1110,11 @@ public final class SeyruSecurityModule: RCTEventEmitter {
 
         do {
             let dec = try engine.decryptIncoming(masterKey: key, routeId: routeId, envelopeBase64: payloadBase64)
+            if dec.kind == "attachment" {
+                let body = try mediaBody(routeId, dec.bodyText, key, incoming: true, live: liveOnly)
+                resolve(["handled": true, "attachment": body])
+                return
+            }
             if dec.kind == "receipt" {
                 let targetId = dec.targetDeliveryId ?? dec.bodyText
                 if let (handle, isVol) = deliveryToHandleMap[targetId] {
@@ -1262,6 +1553,8 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
         fsm.lock(reason: .userLock)
+        try? FileManager.default.removeItem(at: root)
+        selected = nil
         database?.wipeAll()
         keychain.wipeKeys()
         UserDefaults.standard.removeObject(forKey: Self.modeKey)

@@ -144,7 +144,7 @@ export function ChatScreen({
             {trustLine}
           </Text>
         </Pressable>
-        {mode === "standard" && contact.strictestMode === "standard" && contact.verified && !contact.identityChanged && !contact.blocked ? (
+        {mode === 'standard' && contact.strictestMode === 'standard' && contact.verified && !contact.identityChanged && !contact.blocked ? (
           <BrowserLink key={contact.routeId + generation} generation={generation} messages={messages} onDraft={onChangeDraft} draft={draft} />
         ) : null}
 

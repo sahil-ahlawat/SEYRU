@@ -24,6 +24,7 @@ object SeyruEndpointPolicy {
         "/v1/invites",
         "/v1/envelopes",
         "/v1/mux",
+        "/v1/web-link",
         "/v1/stream",
         "/v1/acks",
         "/v1/blobs",

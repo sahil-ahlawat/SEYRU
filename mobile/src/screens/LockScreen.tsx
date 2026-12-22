@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Button } from '../components/Button';
 import { Banner } from '../components/Banner';
 import { ScreenShell } from '../components/ScreenShell';
@@ -40,11 +40,11 @@ export function LockScreen({
         : en.lock.statusLocked;
 
   const heading =
-    guard.state === 'CHECKING' ? en.lock.headingChecking : en.lock.headingLocked;
+    guard.state === 'CHECKING' ? 'Checking for one face…' : en.lock.headingLocked;
 
   const body =
     guard.state === 'CHECKING'
-      ? en.lock.bodyChecking
+      ? 'Look at the front camera in good light. Keep only your face in view.'
       : guard.mode === 'standard'
         ? en.lock.bodyStandardLocked
         : en.lock.bodyLocked;
@@ -67,7 +67,9 @@ export function LockScreen({
 
         <View style={styles.center}>
           <View style={styles.orb}>
-            <SeyruMark size={64} />
+            {guard.state === 'CHECKING' ? (
+              <ActivityIndicator size="large" color={tokens.colors.mint} accessibilityLabel="Checking face presence" />
+            ) : <SeyruMark size={64} />}
           </View>
           <Text
             accessibilityRole="header"
@@ -78,7 +80,13 @@ export function LockScreen({
             {heading}
           </Text>
           <Text style={styles.body} allowFontScaling maxFontSizeMultiplier={2.0}>
-            {body}
+            {guard.state === 'LOCKED' && guard.lastReason === 'multiple_faces'
+              ? 'More than one face was detected. Try again when you are alone.'
+              : guard.state === 'LOCKED' && guard.lastReason === 'no_face'
+                ? 'No face detected. Face the camera and try again.'
+                : guard.state === 'LOCKED' && (guard.lastReason === 'camera_error' || guard.lastReason === 'stale_frame')
+                  ? 'Camera unavailable. Close other camera apps, check access and retry.'
+                  : body}
           </Text>
         </View>
 
@@ -86,7 +94,7 @@ export function LockScreen({
           <Button
             testID="lock-unlock-btn"
             variant="primary"
-            disabled={guard.state === 'AUTH_PENDING'}
+            disabled={guard.state === 'AUTH_PENDING' || guard.state === 'CHECKING'}
             title={en.lock.unlockButton}
             onPress={onUnlock}
           />

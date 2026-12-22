@@ -1,0 +1,68 @@
+name: Seyru Web live checks
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+      - name: Install locked WebSocket test dependency without lifecycle scripts
+        run: npm --prefix mobile ci --ignore-scripts --no-audit --no-fund
+      - name: Confirm the browser protocol and live host
+        run: |
+          node --test e2e/companion.test.mjs
+          node <<'JS'
+          const {randomBytes}=require('node:crypto')
+          const {once}=require('node:events')
+          const assert=require('node:assert/strict')
+          const WebSocket=require('./mobile/node_modules/ws')
+          const web='seyru.varjiis.com', api='seyruu-api.varjiis.com'
+          const room=randomBytes(16).toString('hex')
+          const sockets=[]
+          async function open(host){
+            const s=new WebSocket('wss://'+host+'/v1/web-link',{origin:'https://'+host,handshakeTimeout:7000})
+            sockets.push(s)
+            await once(s,'open')
+            return s
+          }
+          async function verify(){
+            for(const file of ['/','/app.webmanifest','/sw.js','/app.js','/qr.js','/style.css','/mark.svg','/icon-180.png','/icon-192.png','/icon-512.png']){
+              const res=await fetch('https://'+web+file,{redirect:'error'})
+              assert.equal(res.status,200,file)
+              const data=Buffer.from(await res.arrayBuffer())
+              assert(data.equals(require('node:fs').readFileSync('server/internal/api/web'+(file==='/'?'/index.html':file))),file)
+            }
+            console.log('All 10 assets match the release')
+            for (const path of ['/admin/v1/metrics','/v1/routes']) assert.equal((await fetch('https://'+web+path)).status,404)
+            assert.equal((await fetch('https://'+api+'/healthz')).status,200)
+            console.log('Web isolation and API health passed')
+            const a=await open(web)
+            const waiting=once(a,'message')
+            a.send(room)
+            assert.equal(String((await waiting)[0]),'waiting')
+            const b=await open(api)
+            b.send(room)
+            for(const [source,target] of [[b,a],[a,b]]){
+              const data=randomBytes(128).toString('base64')
+              const next=once(target,'message')
+              source.send(data)
+              assert.equal(String((await next)[0]),data)
+            }
+            console.log('Both relay directions passed')
+            const closed=once(b,'close')
+            a.close()
+            await closed
+            console.log('Peer disconnected after unlink')
+          }
+          const timer=setTimeout(()=>process.exit(1),60000)
+          verify().catch(err=>{console.error(err.message.slice(0,160));process.exitCode=1})
+            .finally(()=>{clearTimeout(timer);for(const s of sockets)s.terminate()})
+          JS

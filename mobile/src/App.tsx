@@ -108,7 +108,11 @@ export function App(): React.JSX.Element {
         ]);
         if (!cancelled) {
           dispatch({ type: 'CAPABILITIES_LOADED', capabilities: caps });
-          dispatch({ type: 'GUARD_UPDATED', guard: snap });
+          if ('profileReady' in snap && snap.profileReady === true) {
+            dispatch({ type: 'IDENTITY_INITIALIZED', guard: snap });
+          } else if (snap.sessionGeneration >= guardRef.current.sessionGeneration) {
+            dispatch({ type: 'GUARD_UPDATED', guard: snap });
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -249,6 +253,12 @@ export function App(): React.JSX.Element {
     return seyruBridge;
   };
 
+  useEffect(() => {
+    if (state.identityInitialized && state.guard.state === 'VISIBLE') {
+      void refreshContacts(state.guard.sessionGeneration);
+    }
+  }, [state.identityInitialized, state.guard.state, state.guard.sessionGeneration, refreshContacts]);
+
   const handleCompleteSetup = async () => {
     if (setupBusy.current || !state.acceptedTerms) return;
     setupBusy.current = true;
@@ -259,9 +269,6 @@ export function App(): React.JSX.Element {
       if (alerts) await ensureAccess('notifications');
       const snap = await seyruBridge.initializeIdentity(state.selectedMode, '2026-12-18');
       dispatch({ type: 'IDENTITY_INITIALIZED', guard: snap });
-      if (snap.state === 'VISIBLE') {
-        await refreshContacts(snap.sessionGeneration);
-      }
     } catch (err) {
       dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) });
     } finally {
@@ -271,15 +278,16 @@ export function App(): React.JSX.Element {
   };
 
   const handleUnlock = async () => {
+    if (setupBusy.current) return;
+    setupBusy.current = true;
     try {
       if (state.guard.mode !== 'standard') await ensureAccess('camera');
       const snap = await seyruBridge.requestUnlock();
       dispatch({ type: 'GUARD_UPDATED', guard: snap });
-      if (snap.state === 'VISIBLE') {
-        await refreshContacts(snap.sessionGeneration);
-      }
     } catch (err) {
       dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) });
+    } finally {
+      setupBusy.current = false;
     }
   };
 
@@ -378,7 +386,7 @@ export function App(): React.JSX.Element {
       );
     }
 
-    if (r.name === 'settings') {
+    if (r.name === 'settings' && (state.guard.state === 'VISIBLE' || state.settingsUnlocked)) {
       return (
         <PrivacySettingsScreen
           mode={state.guard.mode}

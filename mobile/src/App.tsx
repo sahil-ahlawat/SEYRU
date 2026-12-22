@@ -597,6 +597,7 @@ export function App(): React.JSX.Element {
       const currentDraft = state.draftTextByRoute[r.routeId] ?? '';
       return (
         <ChatScreen
+          generation={state.guard.sessionGeneration}
           contact={contact}
           mode={state.guard.mode}
           maximumRemainingMs={state.guard.maximumRemainingMs}

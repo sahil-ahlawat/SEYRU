@@ -17,7 +17,6 @@ import { LockScreen } from './screens/LockScreen';
 import { InboxScreen } from './screens/InboxScreen';
 import { PairingScreen } from './screens/PairingScreen';
 import { ChatScreen } from './screens/ChatScreen';
-import { MediaShareScreen } from './screens/MediaShareScreen';
 import { PhotoViewerScreen } from './screens/PhotoViewerScreen';
 import { CallScreen } from './screens/CallScreen';
 import { ContactDetailsScreen } from './screens/ContactDetailsScreen';
@@ -54,8 +53,6 @@ export function App(): React.JSX.Element {
     expiresAtUtc: string;
   } | null>(null);
   const [pendingVerify, setPendingVerify] = useState<PairingVerificationInfo | null>(null);
-  const [uploadProgress, setUploadProgress] = useState<number | null>(null);
-  const [recordingHandle, setRecordingHandle] = useState<string | null>(null);
   const syncRef = useRef<SeyruSyncCoordinator | null>(null);
 
   if (!syncRef.current) {
@@ -315,7 +312,7 @@ export function App(): React.JSX.Element {
         routeId,
         state.guard.sessionGeneration,
       );
-      if (state.guard.mode === 'maximum') {
+      if (state.guard.mode === 'maximum' || findContact(routeId)?.strictestMode === 'maximum') {
         syncRef.current?.setMaximumConversationLive(
           routeId,
           true,
@@ -655,9 +652,7 @@ export function App(): React.JSX.Element {
               })
               .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
           }}
-          onOpenAttachmentSheet={() =>
-            dispatch({ type: 'NAVIGATE', route: { name: 'mediaShare', routeId: r.routeId } })
-          }
+          coordinator={syncRef.current}
           onOpenViewOnceMedia={(messageHandle) => {
             void seyruBridge
               .openViewOnceMedia(messageHandle, state.guard.sessionGeneration)
@@ -715,7 +710,7 @@ export function App(): React.JSX.Element {
             })
           }
           onBack={() => {
-            if (state.guard.mode === 'maximum') {
+            if (state.guard.mode === 'maximum' || contact.strictestMode === 'maximum') {
               syncRef.current?.setMaximumConversationLive(
                 r.routeId,
                 false,
@@ -725,84 +720,6 @@ export function App(): React.JSX.Element {
             void seyruBridge.closeConversation(r.routeId);
             dispatch({ type: 'NAVIGATE', route: { name: 'inbox' } });
           }}
-          onLockNow={() => {
-            void lockNow('user_lock');
-          }}
-          onDismissError={() => dispatch({ type: 'SET_ERROR', error: null })}
-        />
-      );
-    }
-
-    if (r.name === 'mediaShare') {
-      const sendMediaKind = (kind: 'photo' | 'video' | 'picker', ttl: number, caption: string) => {
-        setUploadProgress(0.25);
-        void withMedia(kind !== 'picker', kind === 'video')
-          .then((bridge) => bridge.captureAndSendMedia(
-            r.routeId,
-            kind,
-            ttl,
-            caption,
-            state.guard.sessionGeneration,
-          ))
-          .then((msg) => {
-            setUploadProgress(null);
-            dispatch({
-              type: 'MESSAGES_LOADED',
-              messages: [...state.activeMessages, msg],
-            });
-            dispatch({ type: 'NAVIGATE', route: { name: 'chat', routeId: r.routeId } });
-          })
-          .catch((err) => {
-            setUploadProgress(null);
-            dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) });
-          });
-      };
-
-      return (
-        <MediaShareScreen
-          mode={state.guard.mode}
-          cameraAvailable={state.capabilities.frontCameraAvailable}
-          micAvailable={seyruBridge.isAvailable}
-          uploadingProgress={uploadProgress}
-          error={state.errorBanner}
-          onCapturePhoto={(ttl, caption) => sendMediaKind('photo', ttl, caption)}
-          onCaptureVideo={(caption) => sendMediaKind('video', 60, caption)}
-          onPickMedia={(ttl, caption) => sendMediaKind('picker', ttl, caption)}
-          onStartVoiceRecording={() => {
-            void withMedia(false, true)
-              .then((bridge) => bridge.startVoiceRecording(r.routeId, state.guard.sessionGeneration))
-              .then(({ recordingHandle: handle }) => setRecordingHandle(handle))
-              .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
-          }}
-          onStopVoiceRecording={(caption) => {
-            if (!recordingHandle) {
-              return;
-            }
-            setUploadProgress(0.5);
-            void seyruBridge
-              .stopAndSendVoiceRecording(
-                recordingHandle,
-                caption,
-                state.guard.sessionGeneration,
-              )
-              .then((msg) => {
-                setRecordingHandle(null);
-                setUploadProgress(null);
-                dispatch({
-                  type: 'MESSAGES_LOADED',
-                  messages: [...state.activeMessages, msg],
-                });
-                dispatch({ type: 'NAVIGATE', route: { name: 'chat', routeId: r.routeId } });
-              })
-              .catch((err) => {
-                setUploadProgress(null);
-                dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) });
-              });
-          }}
-          onCancelUpload={() => setUploadProgress(null)}
-          onBack={() =>
-            dispatch({ type: 'NAVIGATE', route: { name: 'chat', routeId: r.routeId } })
-          }
           onLockNow={() => {
             void lockNow('user_lock');
           }}
@@ -844,6 +761,7 @@ export function App(): React.JSX.Element {
               dispatch({ type: 'NAVIGATE', route: { name: 'pairing' } })
             }
             onClearLocal={() => {
+              syncRef.current?.forgetMedia(r.routeId);
               void seyruBridge
                 .clearConversation(r.routeId, state.guard.sessionGeneration)
                 .then(() => {
@@ -853,6 +771,7 @@ export function App(): React.JSX.Element {
                 .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
             }}
             onBlock={() => {
+              syncRef.current?.forgetMedia(r.routeId);
               void seyruBridge
                 .blockContact(r.routeId, state.guard.sessionGeneration)
                 .then(() => refreshContacts(state.guard.sessionGeneration))
@@ -865,6 +784,7 @@ export function App(): React.JSX.Element {
                 .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
             }}
             onRemove={() => {
+              syncRef.current?.forgetMedia(r.routeId);
               void seyruBridge
                 .removeContact(r.routeId, state.guard.sessionGeneration)
                 .then(async () => {

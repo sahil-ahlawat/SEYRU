@@ -1,3 +1,4 @@
+import { BrowserLink } from './BrowserLink';
 import React, { useState } from 'react';
 import {
   FlatList,
@@ -22,6 +23,7 @@ import type {
 import type { NetworkConnectivity } from '../state/appReducer';
 
 interface ChatScreenProps {
+  generation: number;
   contact: OpaqueContactSummary;
   mode: ProtectionMode;
   maximumRemainingMs: number;
@@ -62,6 +64,7 @@ function statusLabel(status: OpaqueMessageHandle['status']): string {
 }
 
 export function ChatScreen({
+  generation,
   contact,
   mode,
   maximumRemainingMs,
@@ -141,6 +144,9 @@ export function ChatScreen({
             {trustLine}
           </Text>
         </Pressable>
+        {mode === "standard" && contact.strictestMode === "standard" && contact.verified && !contact.identityChanged && !contact.blocked ? (
+          <BrowserLink key={contact.routeId + generation} generation={generation} messages={messages} onDraft={onChangeDraft} draft={draft} />
+        ) : null}
 
         {error ? (
           <Banner message={error.message} tone="danger" onDismiss={onDismissError} />

@@ -1,3 +1,4 @@
+import { LiveMedia, type Item } from './liveMedia';
 import { PRODUCTION_API_HOST } from './endpointPolicy';
 import { SeyruGatewayClient } from './gatewayClient';
 import { SeyruMuxClient, type MuxDeliveredEnvelope, type MuxSocketLike } from './muxClient';
@@ -37,6 +38,49 @@ export class SeyruSyncCoordinator {
   private ackQueue: Array<{ routeId: string; deliveryId: string }> = [];
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
 
+  private sessions = new Map<string, Promise<LiveMedia>>();
+  private ticker: ReturnType<typeof setInterval> | null = null;
+
+  media(route: string, generation: number): Promise<LiveMedia> {
+    const known = this.sessions.get(route);
+    if (known) return known;
+    const create = async () => {
+      const vault = (op: string, item?: Partial<Item>, index?: number) =>
+        this.bridge.mediaVault(op, JSON.stringify({route, item, index}), generation);
+      const mode = await vault('mode');
+      if (mode !== 'standard' && mode !== 'high' && mode !== 'maximum') throw Error('No secure chat');
+      const session = new LiveMedia(mode, vault, async (body, live, ttl) => {
+        const id = generateDeliveryId();
+        const packet = await this.bridge.prepareOutgoingSignalEnvelope(route, 'attachment', body, id, generation);
+        if (generation !== this.activeGeneration || !session.active) throw Error('Locked');
+        await this.gateway.postEnvelope(packet.writeCapability, packet.peerRouteId, id,
+          packet.envelopeBase64, live || packet.liveOnly, 'message', ttl);
+      });
+      await session.restore();
+      if (generation !== this.activeGeneration) throw Error('Locked');
+      if (!this.ticker) {
+        this.ticker = setInterval(() => {
+          for (const p of this.sessions.values()) void p.then(s => s.tick(Date.now())).catch(() => undefined);
+        }, 1000);
+      }
+      return session;
+    };
+    const p = create();
+    this.sessions.set(route, p);
+    void p.catch(() => { if (this.sessions.get(route) === p) this.sessions.delete(route); });
+    return p;
+  }
+
+  forgetMedia(route: string) {
+    const p = this.sessions.get(route);
+    this.sessions.delete(route);
+    void p?.then(s => { s.active = false; s.items = []; }).catch(() => undefined);
+    if (this.sessions.size === 0 && this.ticker) {
+      clearInterval(this.ticker);
+      this.ticker = null;
+    }
+  }
+
   constructor(
     private readonly bridge: SeyruSecurityBridge = seyruBridge,
     private readonly callbacks: SyncCoordinatorCallbacks = {},
@@ -62,6 +106,7 @@ export class SeyruSyncCoordinator {
   async startForeground(generation: number): Promise<void> {
     this.activeGeneration = generation;
     const subs = await this.bridge.getMuxSubscriptions(generation);
+    if (this.activeGeneration !== generation) return;
     this.routeReadCaps.clear();
     for (const s of subs) {
       this.routeReadCaps.set(s.routeId, s.readCapability);
@@ -72,6 +117,7 @@ export class SeyruSyncCoordinator {
   async refreshSubscriptions(generation: number): Promise<void> {
     this.activeGeneration = generation;
     const subs = await this.bridge.getMuxSubscriptions(generation);
+    if (this.activeGeneration !== generation) return;
     this.routeReadCaps.clear();
     for (const s of subs) {
       this.routeReadCaps.set(s.routeId, s.readCapability);
@@ -80,6 +126,8 @@ export class SeyruSyncCoordinator {
   }
 
   stopForeground(): void {
+    this.activeGeneration = 0;
+    for (const route of this.sessions.keys()) this.forgetMedia(route);
     if (this.ackTimer) {
       clearTimeout(this.ackTimer);
       this.ackTimer = null;
@@ -155,6 +203,11 @@ export class SeyruSyncCoordinator {
         gen,
       );
 
+      if (gen !== this.activeGeneration) return;
+      if (res.attachment) {
+        const session = await this.media(env.routeId, gen);
+        await session.receive(res.attachment, env.liveOnly);
+      }
       // Update durable cursor ONLY for SQLite-persisted envelopes; acknowledge server over /v1/mux
       // (zero extra HTTP / zero SQL writes for online live-relay messages!) after native decrypt succeeds.
       if (!env.liveOnly && !env.liveRelay) {

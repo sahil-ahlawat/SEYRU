@@ -131,11 +131,12 @@ export class SeyruGatewayClient {
     payloadBase64: string,
     liveOnly = false,
     wakeKind: 'message' | 'call' = 'message',
+    ttlSeconds?: number,
   ): Promise<EnvelopeReceipt> {
     return this.requestJson<EnvelopeReceipt>('/v1/envelopes', {
       method: 'POST',
       bearer: writeCapability,
-      body: { routeId, deliveryId, payloadBase64, liveOnly, wakeKind },
+      body: { routeId, deliveryId, payloadBase64, liveOnly, wakeKind, ttlSeconds },
     });
   }
 

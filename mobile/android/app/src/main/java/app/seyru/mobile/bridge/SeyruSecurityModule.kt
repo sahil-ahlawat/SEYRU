@@ -55,6 +55,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             volatileReplayIds.clear()
             deliveryToHandleMap.clear()
             activeLiveRoutes.clear()
+            clearLive()
             activeMediaViews.values.forEach { it.fill(0) }
             activeMediaViews.clear()
             if (camera.isInitialized()) handler.post { cameraGuard.stop() }
@@ -64,6 +65,318 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
 
     private val camera: Lazy<SeyruCameraGuard> = lazy { SeyruCameraGuard(reactContext, fsm) }
     private val cameraGuard: SeyruCameraGuard get() = camera.value
+
+    // Native-only attachment bytes. Each sealed cache entry binds its route, ID and expiry.
+    private data class Parcel(val info: JSONObject, val bytes: ByteArray)
+    private val filesRoot get() = java.io.File(reactContext.cacheDir, "live-v1")
+    private val ram = ConcurrentHashMap<String, Parcel>()
+    private var sending: Parcel? = null
+    private var partial: Parcel? = null
+    private var expected = -1
+    private var offset = 0
+    private var selected: Pair<String, android.net.Uri>? = null
+    private var chooser: Pair<String, Promise>? = null
+    private var preview: android.app.Dialog? = null
+    private val part = 16384
+    private fun clearLive() {
+        ram.clear()
+        sending = null
+        partial = null
+        expected = -1
+        handler.post { preview?.dismiss(); preview = null }
+    }
+    private fun allowedMedia(route: String, key: ByteArray): String {
+        val c = database.listContacts().first { it.routeId == route }
+        require(c.verified && !c.identityChanged && !c.blocked)
+        val caps = requireNotNull(signalEngine.loadRouteCaps(key, route))
+        val modes = listOf(c.strictestMode, caps.mode, fsm.snapshot().mode.name.lowercase(java.util.Locale.ROOT))
+        if ("maximum" in modes) {
+            require(activeLiveRoutes.contains(route))
+            return "maximum"
+        }
+        return if ("high" in modes) "high" else "standard"
+    }
+    private fun fileId(id: String): java.io.File {
+        require(id.matches(Regex("[a-f0-9]{32}")))
+        return java.io.File(filesRoot, id)
+    }
+    private fun persist(p: Parcel, key: ByteArray) {
+        val meta = p.info
+        val id = meta.getString("id")
+        val path = fileId(id)
+        if (meta.getString("mode") == "maximum") {
+            require(ram.size < 6 || ram.containsKey(id))
+            ram[id] = p
+            return
+        }
+        filesRoot.mkdirs()
+        val all = filesRoot.listFiles().orEmpty()
+        require(all.size < 32 || path.exists())
+        require(all.sumOf { it.length() } - path.length() + p.bytes.size <= 48L * 1024 * 1024)
+        val plain = meta.toString().toByteArray() + byteArrayOf(10) + p.bytes
+        val (cipher, iv) = database.sealBytes(key, plain)
+        val atomic = android.util.AtomicFile(path)
+        val stream = atomic.startWrite()
+        try {
+            stream.write(iv.size)
+            stream.write(iv)
+            stream.write(cipher)
+            atomic.finishWrite(stream)
+        } catch (e: Exception) {
+            atomic.failWrite(stream)
+            throw e
+        }
+    }
+    private fun loadParcel(id: String, key: ByteArray): Parcel {
+        val path = fileId(id)
+        val p = ram[id] ?: run {
+            val raw = android.util.AtomicFile(path).readFully()
+            val n = raw.first().toInt() + 1
+            val plain = database.unsealBytes(key, raw.copyOfRange(n, raw.size), raw.copyOfRange(1,n))
+            val cut = plain.indexOf(10.toByte())
+            Parcel(JSONObject(String(plain, 0, cut, Charsets.UTF_8)), plain.copyOfRange(cut + 1, plain.size))
+        }
+        require(p.info.getString("id") == id)
+        return p
+    }
+    private fun discard(id: String) {
+        ram.remove(id)
+        fileId(id).delete()
+        if (sending?.info?.getString("id") == id) sending = null
+        if (partial?.info?.getString("id") == id) { partial = null; expected = -1 }
+    }
+    private fun sweep(key: ByteArray, route: String, mode: String, erase: Boolean): String {
+        val rows = org.json.JSONArray()
+        val ids = filesRoot.listFiles().orEmpty().map { it.name } + ram.keys.toList()
+        for (id in ids) {
+            if (!id.matches(Regex("[a-f0-9]{32}"))) continue
+            val m = runCatching { loadParcel(id, key).info }.getOrNull() ?: continue
+            val same = m.getString("route") == route
+            if (m.getLong("until") <= System.currentTimeMillis() || (erase && same) || (same && m.optBoolean("draft"))) discard(id)
+            else if (same && m.getString("mode") == mode && !m.optBoolean("draft")) rows.put(m)
+        }
+        return rows.toString()
+    }
+    private fun parcelFor(id: String, route: String, mode: String, key: ByteArray): Parcel {
+        val p = sending?.takeIf { it.info.getString("id") == id } ?: loadParcel(id, key)
+        require(p.info.getString("route") == route && p.info.getString("mode") == mode)
+        require(p.info.getLong("until") > System.currentTimeMillis())
+        return p
+    }
+    private fun mediaBody(route: String, text: String, key: ByteArray, incoming: Boolean, live: Boolean): String {
+        val mode = allowedMedia(route, key)
+        val f = JSONObject(text)
+        val id = f.getString("id")
+        fileId(id)
+        if (f.getString("t") != "data") {
+            require(!f.has("bytes") && text.length <= 512)
+            return text
+        }
+        val i = f.getInt("i")
+        require(i in 0..511)
+        val start = i * part
+        if (!incoming) {
+            val p = parcelFor(id, route, mode, key)
+            require(p.info.getBoolean("out") && !p.info.optBoolean("draft") && start < p.bytes.size)
+            sending = p
+            val chunk = p.bytes.copyOfRange(start, minOf(start + part, p.bytes.size))
+            return f.put("bytes", Base64.getEncoder().encodeToString(chunk)).toString()
+        }
+        val p = requireNotNull(partial)
+        require(live && expected == i && offset == start && p.info.getString("id") == id)
+        require(p.info.getString("route") == route && p.info.getString("mode") == mode)
+        require(p.info.getLong("until") > System.currentTimeMillis())
+        val chunk = Base64.getDecoder().decode(f.getString("bytes"))
+        require(chunk.size == minOf(part, p.bytes.size - start))
+        chunk.copyInto(p.bytes, start)
+        offset += chunk.size
+        expected = -1
+        return JSONObject().put("t","data").put("i",i).put("id",id).toString()
+    }
+
+    init {
+        reactContext.addActivityEventListener(object : BaseActivityEventListener() {
+            override fun onActivityResult(activity: android.app.Activity, requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+                if (requestCode != 6732) return
+                val request = chooser ?: return
+                chooser = null
+                val uri = data?.data
+                if (resultCode == android.app.Activity.RESULT_OK && uri?.scheme == "content") {
+                    selected = request.first to uri
+                }
+                request.second.resolve("")
+            }
+        })
+    }
+
+    private fun showPicture(p: Parcel, generation: Double) {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(p.bytes, 0, p.bytes.size, bounds)
+        require(bounds.outWidth in 1..16000 && bounds.outHeight in 1..16000)
+        bounds.inJustDecodeBounds = false
+        while (maxOf(bounds.outWidth, bounds.outHeight) / bounds.inSampleSize.coerceAtLeast(1) > 2048) {
+            bounds.inSampleSize = bounds.inSampleSize.coerceAtLeast(1) * 2
+        }
+        val pic = requireNotNull(android.graphics.BitmapFactory.decodeByteArray(p.bytes,0,p.bytes.size,bounds))
+        handler.post {
+            val a = currentActivity ?: return@post
+            if (!fsm.isVisible(generation.toLong()) || a.isFinishing) return@post
+            val d = android.app.Dialog(a, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+            d.window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            d.setContentView(android.widget.ImageView(a).apply {
+                setImageBitmap(pic)
+                contentDescription = "Photo. Tap to close"
+                setOnClickListener { d.dismiss() }
+            })
+            preview?.dismiss()
+            preview = d
+            d.show()
+            handler.postDelayed({ d.dismiss() }, if (p.info.getBoolean("once")) 10000L else 60000L)
+        }
+    }
+
+    @ReactMethod
+    fun mediaVault(op: String, payload: String, generation: Double, promise: Promise) {
+        val key = requireUnlockedMasterKey(generation, promise) ?: return
+        try {
+            val args = JSONObject(payload)
+            val route = args.getString("route")
+            val mode = allowedMedia(route, key)
+            val m = args.optJSONObject("item") ?: JSONObject()
+            val id = m.optString("id")
+            var result = ""
+            when (op) {
+                "mode" -> result = mode
+                "list" -> result = sweep(key, route, mode, false)
+                "pick" -> {
+                    require(chooser == null)
+                    val activity = requireNotNull(currentActivity)
+                    val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(android.content.Intent.CATEGORY_OPENABLE).setType("*/*")
+                    chooser = route to promise
+                    activity.startActivityForResult(intent, 6732)
+                    return
+                }
+                "claim" -> {
+                    val choice = selected
+                    if (choice != null && choice.first == route) {
+                        selected = null
+                        val cr = reactContext.contentResolver
+                        val ext = cr.query(choice.second, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                            if (it.moveToFirst()) it.getString(0).substringAfterLast('.').lowercase(java.util.Locale.ROOT) else ""
+                        } ?: ""
+                        require(ext in listOf("jpg","jpeg","png","mp4","mov","m4a","mp3","pdf","docx","xlsx","pptx"))
+                        val limit = if (mode == "maximum") 2097152 else 8388608
+                        val bytes = requireNotNull(cr.openInputStream(choice.second)).use { source ->
+                            val out = java.io.ByteArrayOutputStream()
+                            val buf = ByteArray(part)
+                            while (true) {
+                                val n = source.read(buf)
+                                if (n <= 0) break
+                                require(out.size() + n <= limit)
+                                out.write(buf,0,n)
+                            }
+                            out.toByteArray()
+                        }
+                        require(bytes.isNotEmpty() && fsm.isVisible(generation.toLong()))
+                        m.put("id", UUID.randomUUID().toString().replace("-","")).put("route",route)
+                            .put("mode", mode).put("out",true).put("draft",true).put("once",false)
+                            .put("ext",ext).put("size",bytes.size)
+                        persist(Parcel(m,bytes),key)
+                        result = m.toString()
+                    }
+                }
+                "store" -> {
+                    require(m.getString("mode") == mode)
+                    m.put("route",route)
+                    val bytes = if (m.getBoolean("out")) {
+                        val p = parcelFor(id,route,mode,key)
+                        require(p.info.getBoolean("out"))
+                        p.bytes
+                    } else {
+                        require(!fileId(id).exists() && !ram.containsKey(id))
+                        byteArrayOf()
+                    }
+                    persist(Parcel(m,bytes),key)
+                }
+                "expect" -> {
+                    val i = args.getInt("index")
+                    if (i == 0) {
+                        val p = parcelFor(id,route,mode,key)
+                        require(!p.info.getBoolean("out") && !p.info.optBoolean("complete"))
+                        val size = p.info.getInt("size")
+                        require(size in 1..8388608)
+                        partial = Parcel(p.info, ByteArray(size))
+                        offset = 0
+                    }
+                    require(partial?.info?.getString("id") == id && i * part == offset)
+                    expected = i
+                }
+                "complete" -> {
+                    val p = requireNotNull(partial)
+                    require(offset == p.bytes.size && p.info.getString("route") == route && p.info.getString("id") == id)
+                    p.info.put("complete",true)
+                    persist(p,key)
+                    partial = null
+                }
+                "open" -> {
+                    val p = parcelFor(id,route,mode,key)
+                    require(p.info.optBoolean("complete"))
+                    val ext = p.info.getString("ext")
+                    if (ext in listOf("jpg","jpeg","png")) {
+                        showPicture(p,generation)
+                        if (p.info.getBoolean("once")) discard(id)
+                    } else {
+                        require(!p.info.getBoolean("once"))
+                        if (android.os.Build.VERSION.SDK_INT >= 29) {
+                            val cr = reactContext.contentResolver
+                            val values = android.content.ContentValues().apply {
+                                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "Seyru-${id.take(8)}.$ext")
+                                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+                                put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+                            }
+                            val dest = requireNotNull(cr.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+                            try {
+                                requireNotNull(cr.openOutputStream(dest)).use { it.write(p.bytes) }
+                                values.clear()
+                                values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                                require(cr.update(dest, values, null, null) == 1)
+                            } catch (e: Exception) {
+                                cr.delete(dest,null,null)
+                                throw e
+                            }
+                            promise.resolve("saved")
+                            return
+                        }
+                        val intent = android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
+                            .addCategory(android.content.Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
+                            .putExtra(android.content.Intent.EXTRA_TITLE,"Seyru.$ext")
+                        require(chooser == null)
+                        chooser = "save:$route:$id" to promise
+                        requireNotNull(currentActivity).startActivityForResult(intent,6732)
+                        return
+                    }
+                }
+                "export" -> {
+                    val pick = selected
+                    if (pick != null && pick.first == "save:$route:$id") {
+                        selected = null
+                        val p = parcelFor(id,route,mode,key)
+                        require(p.info.optBoolean("complete") && !p.info.getBoolean("once"))
+                        requireNotNull(reactContext.contentResolver.openOutputStream(pick.second)).use { it.write(p.bytes) }
+                    }
+                }
+                "drop" -> {
+                    val p = runCatching { loadParcel(id,key) }.getOrNull()
+                    if (p != null && p.info.getString("route") == route) discard(id)
+                }
+                else -> error("Unknown file action")
+            }
+            promise.resolve(result)
+        } catch (_: Exception) {
+            promise.reject("MEDIA_UNAVAILABLE", "File unavailable or unsupported")
+        }
+    }
 
     private var linkKeys: ByteArray? = null
     private var linkGeneration = -1.0
@@ -513,6 +826,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             promise.reject("STALE_SESSION", "Session locked or stale")
             return
         }
+        transientMasterKey?.let { sweep(it, routeId, "", true) }
         database.setBlocked(routeId, true)
         promise.resolve(null)
     }
@@ -533,6 +847,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             promise.reject("STALE_SESSION", "Session locked or stale")
             return
         }
+        transientMasterKey?.let { sweep(it, routeId, "", true) }
         database.removeContact(routeId)
         promise.resolve(null)
     }
@@ -543,6 +858,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             promise.reject("STALE_SESSION", "Session locked or stale")
             return
         }
+        transientMasterKey?.let { sweep(it, routeId, "", true) }
         database.clearAllForRoute(routeId)
         promise.resolve(null)
     }
@@ -581,6 +897,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun closeConversation(routeId: String, promise: Promise) {
+        ram.filterValues { it.info.getString("route") == routeId }.keys.forEach { discard(it) }
         activeLiveRoutes.remove(routeId)
         volatileMaxMessages.remove(routeId)
         database.clearReadIncomingForRoute(routeId)
@@ -701,12 +1018,13 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             return
         }
         val liveOnly = isMaximumRoute(routeId)
-        if (liveOnly && kind != "text" && kind != "receipt") {
+        if (liveOnly && kind != "text" && kind != "receipt" && kind != "attachment") {
             promise.reject("UNSUPPORTED_LIVE_MEDIA", "Maximum mode allows ephemeral text only")
             return
         }
         try {
-            val wire = signalEngine.encryptOutgoing(key, routeId, kind, bodyText, deliveryId)
+            val body = if (kind == "attachment") mediaBody(routeId, bodyText, key, false, liveOnly) else bodyText
+            val wire = signalEngine.encryptOutgoing(key, routeId, kind, body, deliveryId)
             val handle = UUID.randomUUID().toString()
             val now = System.currentTimeMillis()
             if (kind == "text") {
@@ -825,6 +1143,11 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         try {
             val dec = signalEngine.decryptIncoming(key, routeId, payloadBase64)
             val res = Arguments.createMap().apply { putBoolean("handled", true) }
+            if (dec.kind == "attachment") {
+                res.putString("attachment", mediaBody(routeId, dec.bodyText, key, true, liveOnly))
+                promise.resolve(res)
+                return
+            }
             if (dec.kind == "receipt") {
                 val targetId = dec.targetDeliveryId ?: dec.bodyText
                 val entry = deliveryToHandleMap[targetId]
@@ -1168,6 +1491,8 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun eraseIdentity(timeoutMs: Double, promise: Promise) {
         fsm.lock(GuardLossReason.USER_LOCK)
+        filesRoot.deleteRecursively()
+        selected = null
         database.wipeAll()
         keystore.wipeKeys()
         profile.edit().clear().apply()

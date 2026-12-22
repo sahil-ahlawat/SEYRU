@@ -78,6 +78,7 @@ func (s *Server) Close(ctx context.Context) {
 func (s *Server) PublicRouter() http.Handler {
 	r := chi.NewRouter()
 	r.Use(s.securityHeaders)
+	registerCompanion(r)
 
 	r.Get("/healthz", s.handleHealth)
 	r.Get("/readyz", s.handleReady)

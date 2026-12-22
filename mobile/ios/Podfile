@@ -36,6 +36,8 @@ target 'Seyru' do
         build_config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '16.0'
         build_config.build_settings['CLANG_ENABLE_EXPLICIT_MODULES'] = 'NO'
         build_config.build_settings['SWIFT_ENABLE_EXPLICIT_MODULES'] = 'NO'
+        # RN 0.76 bundles a fmt version whose C++20 consteval path fails with newer Apple Clang.
+        build_config.build_settings['CLANG_CXX_LANGUAGE_STANDARD'] = 'c++17' if target.name == 'fmt'
         if target.name == 'RCTDeprecation'
           build_config.build_settings['DEFINES_MODULE'] = 'YES'
         end

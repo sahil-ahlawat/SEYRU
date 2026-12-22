@@ -35,6 +35,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                     key.resetBytes(in: 0..<key.count)
                 }
                 self?.transientMasterKey = nil
+                self?.linkKeys = nil
                 self?.signalEngine?.clearMemory()
                 self?.volatileMaxMessages.removeAll()
                 self?.volatileReplayIds.removeAll()
@@ -100,6 +101,44 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             "auditedProtocolLinked": NSClassFromString("LibSignalClient.PreKeyBundle") != nil || NSClassFromString("LibSignalClient.SessionRecord") != nil,
         ])
         }
+    }
+
+    private var linkKeys: Data?
+    private var linkGeneration: Double = -1
+
+    @objc
+    public func webCompanion(_ op: String, payload: String, generation: Double, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        if op == "clear" { linkKeys = nil; resolve(""); return }
+        guard requireUnlockedKey(generation: generation, reject: reject) != nil else { return }
+        do {
+            guard fsm.snapshot().mode == .standard, payload.utf8.count <= 16384 else { throw URLError(.badURL) }
+            if op == "begin" {
+                let parts = payload.split(separator: ".")
+                guard parts.count == 2, parts[0].count == 32,
+                      let raw = Data(base64Encoded: String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/") + "=") else { throw URLError(.badURL) }
+                let pair = P256.KeyAgreement.PrivateKey()
+                let peer = try P256.KeyAgreement.PublicKey(x963Representation: raw)
+                let shared = try pair.sharedSecretFromKeyAgreement(with: peer)
+                let key = shared.hkdfDerivedSymmetricKey(using: SHA256.self, salt: Data(parts[0].utf8), sharedInfo: Data("seyru-companion-v1".utf8), outputByteCount: 68)
+                let keys = key.withUnsafeBytes { Data($0) }
+                linkKeys = keys
+                linkGeneration = generation
+                let code = keys.suffix(4).map { String(format: "%02X", $0) }.joined()
+                resolve(pair.publicKey.x963Representation.base64EncodedString() + "." + code)
+                return
+            }
+            guard let keys = linkKeys, linkGeneration == generation else { throw URLError(.badURL) }
+            if op == "seal" {
+                let box = try AES.GCM.seal(Data(payload.utf8), using: SymmetricKey(data: keys.prefix(32)))
+                guard let packet = box.combined else { throw URLError(.badURL) }
+                resolve(packet.base64EncodedString())
+            } else {
+                guard op == "open", let packet = Data(base64Encoded: payload) else { throw URLError(.badURL) }
+                let box = try AES.GCM.SealedBox(combined: packet)
+                let data = try AES.GCM.open(box, using: SymmetricKey(data: keys[32..<64]))
+                resolve(String(decoding: data, as: UTF8.self))
+            }
+        } catch { reject("LINK_FAILED", "Browser link unavailable", nil) }
     }
 
     @objc

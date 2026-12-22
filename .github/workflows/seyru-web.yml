@@ -28,6 +28,6 @@ jobs:
           unset KEY
           ssh -i "$d/api" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o UserKnownHostsFile="$d/hosts" -o StrictHostKeyChecking=accept-new ubuntu@146.56.55.123 'set -eu
             sudo -n test -d /var/www/certbot
-            sudo -n certbot show_account >/dev/null
+            sudo -n test -d /etc/letsencrypt/accounts/acme-v02.api.letsencrypt.org/directory
             sudo -n certbot certonly --cert-name seyru.varjiis.com --webroot -w /var/www/certbot -d seyru.varjiis.com --non-interactive --keep-until-expiring
             sudo -n openssl x509 -in /etc/letsencrypt/live/seyru.varjiis.com/fullchain.pem -noout -checkhost seyru.varjiis.com -dates'

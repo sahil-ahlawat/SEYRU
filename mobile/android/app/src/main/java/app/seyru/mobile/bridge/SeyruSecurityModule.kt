@@ -54,12 +54,55 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             activeLiveRoutes.clear()
             activeMediaViews.values.forEach { it.fill(0) }
             activeMediaViews.clear()
-            cameraGuard.stop()
+            if (camera.isInitialized()) handler.post { cameraGuard.stop() }
             (currentActivity as? MainActivity)?.setPrivacyCoverVisible(true)
         },
     )
 
-    private val cameraGuard = SeyruCameraGuard(reactContext, fsm)
+    private val camera: Lazy<SeyruCameraGuard> = lazy { SeyruCameraGuard(reactContext, fsm) }
+    private val cameraGuard: SeyruCameraGuard get() = camera.value
+
+    @ReactMethod
+    fun confirmGuardFrame(generation: Double, state: String, promise: Promise) {
+        handler.post {
+            val activity = currentActivity as? MainActivity
+            val current = fsm.snapshot()
+            val ready = activity?.hasWindowFocus() == true && current.sessionGeneration.toDouble() == generation && current.state.name == state
+            if (ready) activity?.setPrivacyCoverVisible(false)
+            promise.resolve(ready)
+        }
+    }
+
+    @ReactMethod
+    fun requestMediaPermission(kind: String, promise: Promise) {
+        val permission = when (kind) {
+            "camera" -> android.Manifest.permission.CAMERA
+            "microphone" -> android.Manifest.permission.RECORD_AUDIO
+            "notifications" -> if (android.os.Build.VERSION.SDK_INT >= 33) android.Manifest.permission.POST_NOTIFICATIONS else return promise.resolve(true)
+            else -> return promise.reject("INVALID_PERMISSION", "Unsupported permission")
+        }
+        handler.post {
+            val activity = currentActivity as? MainActivity
+            if (activity == null || activity.isFinishing || activity.isDestroyed) {
+                promise.reject("NO_ACTIVITY", "Reopen Seyru to request access")
+            } else if (activity.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+                promise.resolve(true)
+            } else {
+                try {
+                    val code = when (kind) { "camera" -> 8121; "microphone" -> 8122; else -> 8123 }
+                    activity.requestPermissions(arrayOf(permission), code, object : com.facebook.react.modules.core.PermissionListener {
+                        override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray): Boolean {
+                            if (requestCode != code) return false
+                            promise.resolve(activity.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED)
+                            return true
+                        }
+                    })
+                } catch (e: Exception) {
+                    promise.reject("PERMISSION_FAILED", "Unable to show permission prompt", e)
+                }
+            }
+        }
+    }
 
     private val watchdogRunnable = object : Runnable {
         override fun run() {
@@ -119,10 +162,10 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             putBoolean("frontCameraAvailable", hasFrontCam)
             putBoolean("cameraPermissionGranted", hasCamPerm)
             putBoolean("micPermissionGranted", hasMicPerm)
-            putBoolean("notificationPermissionGranted", true)
+            putBoolean("notificationPermissionGranted", android.os.Build.VERSION.SDK_INT < 33 || reactContext.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
             putBoolean("captureProtectionSupported", true)
             putBoolean("integrityRiskSignal", false)
-            putBoolean("auditedProtocolLinked", SeyruCryptoProvider.isAuditedSignalLinked())
+            putBoolean("auditedProtocolLinked", try { SeyruCryptoProvider.isAuditedSignalLinked() } catch (_: LinkageError) { false })
         }
         promise.resolve(map)
     }
@@ -192,13 +235,21 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
                 title = "Unlock Seyru",
                 subtitle = "Confirm biometric to access conversations",
                 onSuccess = { key ->
+                    if (!fsm.onBiometricSuccess(gen, nowForSettingsOnly = forSettingsOnly)) {
+                        key.fill(0)
+                        promise.reject("STALE_SESSION", "Please unlock again")
+                        return@authenticateAndUnwrapMasterKey
+                    }
                     transientMasterKey = key
-                    fsm.onBiometricSuccess(gen, nowForSettingsOnly = forSettingsOnly)
                     val snap = fsm.snapshot()
                     if (snap.state == GuardState.CHECKING && activity is LifecycleOwner) {
-                        cameraGuard.start(activity, snap.sessionGeneration)
-                    } else if (snap.state == GuardState.VISIBLE) {
-                        (activity as? MainActivity)?.setPrivacyCoverVisible(false)
+                        try {
+                            cameraGuard.start(activity, snap.sessionGeneration)
+                        } catch (_: Exception) {
+                            fsm.onBiometricFailure(gen, GuardLossReason.CAMERA_ERROR)
+                            promise.reject("CAMERA_ERROR", "Camera unavailable. Check permissions and retry.")
+                            return@authenticateAndUnwrapMasterKey
+                        }
                     }
                     promise.resolve(snapshotToWritableMap(snap))
                 },

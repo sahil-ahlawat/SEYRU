@@ -53,10 +53,17 @@ export function App(): React.JSX.Element {
     expiresAtUtc: string;
   } | null>(null);
   const [pendingVerify, setPendingVerify] = useState<PairingVerificationInfo | null>(null);
+  const [offers, setOffers] = useState<Set<string>>(() => new Set());
   const syncRef = useRef<SeyruSyncCoordinator | null>(null);
 
   if (!syncRef.current) {
     syncRef.current = new SeyruSyncCoordinator(seyruBridge, {
+      onAttachment: (route, unread) => setOffers(old => {
+        const next = new Set(old);
+        if (unread) next.add(route);
+        else next.delete(route);
+        return next;
+      }),
       onConnectivityChanged: (network) => dispatch({ type: 'SET_NETWORK', network }),
     });
   }
@@ -216,13 +223,30 @@ export function App(): React.JSX.Element {
       void coordinator.startForeground(state.guard.sessionGeneration).catch(() => undefined);
     } else {
       coordinator.stopForeground();
+      setOffers(new Set());
     }
   }, [state.identityInitialized, state.guard.state, state.guard.sessionGeneration]);
 
   const refreshContacts = useCallback(async (generation: number) => {
     try {
       const contacts = await seyruBridge.listContacts(generation);
+      if (guardRef.current.state !== 'VISIBLE' || guardRef.current.sessionGeneration !== generation) return;
       dispatch({ type: 'CONTACTS_LOADED', contacts });
+      const coordinator = syncRef.current;
+      const target = coordinator?.pickerReturn;
+      if (coordinator && target) {
+        coordinator.pickerReturn = null;
+        const contact = contacts.find(c => c.routeId === target.route && c.verified && !c.blocked && !c.identityChanged);
+        if (contact && target.until > Date.now()) {
+          const messages = await seyruBridge.openConversation(target.route, generation);
+          if (guardRef.current.state !== 'VISIBLE' || guardRef.current.sessionGeneration !== generation) return;
+          if (guardRef.current.mode === 'maximum' || contact.strictestMode === 'maximum') {
+            coordinator.setMaximumConversationLive(target.route, true, generation);
+          }
+          dispatch({ type: 'MESSAGES_LOADED', messages });
+          dispatch({ type: 'NAVIGATE', route: { name: 'chat', routeId: target.route } });
+        }
+      }
     } catch (err) {
       dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) });
     }
@@ -299,6 +323,7 @@ export function App(): React.JSX.Element {
 
   const handleEraseIdentity = async () => {
     try {
+      if (syncRef.current) syncRef.current.pickerReturn = null;
       await seyruBridge.eraseIdentity(3000);
       dispatch({ type: 'IDENTITY_ERASED' });
     } catch (err) {
@@ -320,6 +345,11 @@ export function App(): React.JSX.Element {
         );
       }
       dispatch({ type: 'MESSAGES_LOADED', messages });
+      setOffers(old => {
+        const next = new Set(old);
+        next.delete(routeId);
+        return next;
+      });
       dispatch({ type: 'NAVIGATE', route: { name: 'chat', routeId } });
     } catch (err) {
       dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) });
@@ -328,6 +358,10 @@ export function App(): React.JSX.Element {
 
   const findContact = (routeId: string): OpaqueContactSummary | undefined =>
     state.contacts.find((c) => c.routeId === routeId);
+
+  const inboxContacts: OpaqueContactSummary[] = state.contacts.map(c =>
+    offers.has(c.routeId) && !c.blocked && !c.identityChanged
+      ? {...c, unreadCount: Math.max(1, c.unreadCount), unreadKind: 'text'} : c);
 
   const renderScreen = (): React.JSX.Element => {
     const r = state.route;
@@ -574,7 +608,7 @@ export function App(): React.JSX.Element {
           <InboxScreen
             mode={state.guard.mode}
             network={state.network}
-            contacts={state.contacts}
+            contacts={inboxContacts}
             error={state.errorBanner}
             onOpenChat={(id) => {
               void handleOpenChat(id);
@@ -821,7 +855,7 @@ export function App(): React.JSX.Element {
       <InboxScreen
         mode={state.guard.mode}
         network={state.network}
-        contacts={state.contacts}
+        contacts={inboxContacts}
         error={state.errorBanner}
         onOpenChat={(id) => {
           void handleOpenChat(id);

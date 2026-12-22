@@ -66,7 +66,7 @@ describe('Visual & accessibility invariants across all screens (T11, P01-P10)', 
     renderer.act(() => {
       tree = renderer.create(React.createElement(App));
     });
-    const props = () => tree.root.findByType(OnboardingScreen).props;
+    const props = () => tree.root.findByType(OnboardingScreen).props as React.ComponentProps<typeof OnboardingScreen>;
     renderer.act(() => { props().onToggleTerms(true); props().onSetStep('mode_select'); });
     expect(props().selectedMode).toBe('high');
     const complete = jest.fn();
@@ -75,7 +75,7 @@ describe('Visual & accessibility invariants across all screens (T11, P01-P10)', 
       renderer.act(() => {
         tree.update(React.createElement(OnboardingScreen, {
           ...props(), selectedMode, onCompleteSetup: complete, onSetStep: step,
-          capabilities: { ...props().capabilities, biometricEnrolled: true, frontCameraAvailable: true },
+          capabilities: { ...props().capabilities, biometricEnrolled: true, frontCameraAvailable: true } as React.ComponentProps<typeof OnboardingScreen>['capabilities'],
         }));
       });
       renderer.act(() => { tree.root.findByProps({ testID: 'onboarding-mode-continue' }).props.onPress(); });

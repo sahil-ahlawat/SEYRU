@@ -8,6 +8,7 @@ import UIKit
 
 @objc(SeyruSecurityModule)
 public final class SeyruSecurityModule: RCTEventEmitter {
+    private static let modeKey = "seyru.profile.mode.v1"
     private let keychain = SeyruKeychainManager()
     private let database: SeyruDatabase?
     private lazy var signalEngine: SeyruSignalEngine? = self.database.map { SeyruSignalEngine(database: $0) }
@@ -26,6 +27,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
     public lazy var fsm: SeyruViewerGuardFSM = {
         SeyruViewerGuardFSM(
             onStateChanged: { [weak self] snap in
+                if snap.state == .visible { UserDefaults.standard.set(snap.mode.rawValue, forKey: SeyruSecurityModule.modeKey) }
                 self?.sendEvent(withName: "SeyruGuardStateChanged", body: snap.toDictionary())
             },
             onPurgeSensitiveState: { [weak self] in
@@ -132,7 +134,14 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         _ resolve: @escaping RCTPromiseResolveBlock,
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
-        resolve(fsm.snapshot().toDictionary())
+        let saved = UserDefaults.standard.string(forKey: Self.modeKey)
+        let current = fsm.snapshot()
+        if let saved, current.state == .locked, current.lastReason == .initial {
+            fsm.setMode(ProtectionMode(rawValue: saved) ?? .high)
+        }
+        var result = fsm.snapshot().toDictionary()
+        result["profileReady"] = saved != nil
+        resolve(result)
     }
 
     @objc
@@ -142,6 +151,10 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         resolver resolve: @escaping RCTPromiseResolveBlock,
         rejecter reject: @escaping RCTPromiseRejectBlock
     ) {
+        guard UserDefaults.standard.string(forKey: Self.modeKey) == nil else {
+            reject("ALREADY_SET_UP", "Unlock your existing profile", nil)
+            return
+        }
         fsm.setMode(ProtectionMode(rawValue: mode) ?? .high)
         requestUnlockInternal(settingsOnly: false, resolve: resolve, reject: reject)
     }
@@ -222,7 +235,9 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             reject("STALE_SESSION", "Must be unlocked to change mode", nil)
             return
         }
-        fsm.setMode(ProtectionMode(rawValue: mode) ?? .high)
+        let selected = ProtectionMode(rawValue: mode) ?? .high
+        UserDefaults.standard.set(selected.rawValue, forKey: Self.modeKey)
+        fsm.setMode(selected)
         resolve(fsm.snapshot().toDictionary())
     }
 
@@ -1210,6 +1225,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         fsm.lock(reason: .userLock)
         database?.wipeAll()
         keychain.wipeKeys()
+        UserDefaults.standard.removeObject(forKey: Self.modeKey)
         resolve(["erased": true, "pendingRevocations": 0])
     }
 

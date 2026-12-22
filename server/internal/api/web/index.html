@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#071719">
+<meta name="referrer" content="no-referrer">
+<title>Seyru · Just between us</title>
+<link rel="manifest" href="/app.webmanifest">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<link rel="icon" href="/mark.svg">
+<link rel="stylesheet" href="/style.css">
+<script defer src="/qr.js"></script>
+<script defer src="/app.js"></script>
+</head>
+<body>
+<header><div class="brand"><img src="/mark.svg" alt="" width="36" height="36">Seyru <small>WEB</small></div>
+<button id="install" class="outline">Install app</button></header>
+<main>
+<section id="home">
+<div class="art" aria-hidden="true">
+<svg viewBox="0 0 300 204" fill="none">
+<defs>
+<linearGradient id="green" x2=".8" y2="1"><stop stop-color="#deffea"/><stop offset="1" stop-color="#6cdbac"/></linearGradient>
+<linearGradient id="teal" x2=".7" y2="1"><stop stop-color="#35988f"/><stop offset="1" stop-color="#11383d"/></linearGradient>
+</defs>
+<g stroke="#37615b" opacity=".62"><circle cx="150" cy="102" r="99" stroke-dasharray="2 7"/><circle cx="150" cy="102" r="78"/></g>
+<g transform="rotate(-12 115 87)"><path fill="url(#teal)" stroke="#56ad9d" d="M90 36h60a35 35 0 0 1 35 35v25a35 35 0 0 1-35 35h-48l-33 17 3-22a35 35 0 0 1-17-30V71a35 35 0 0 1 35-35Z"/><path stroke="#b6f1db" stroke-linecap="round" stroke-width="7" d="M83 69h63M83 86h29"/></g>
+<g transform="rotate(10 181 125)"><path fill="url(#green)" d="M151 75h61a35 35 0 0 1 35 35v22a35 35 0 0 1-16 30l4 22-34-17h-50a35 35 0 0 1-35-35v-22a35 35 0 0 1 35-35Z"/><rect x="162" y="114" width="39" height="30" rx="8" fill="#12453c"/><path d="M170 116v-7a11.5 11.5 0 0 1 23 0v7" stroke="#12453c" stroke-width="6"/><circle cx="181" cy="128" r="4" fill="#a6f2ce"/></g>
+<path fill="#d6ffe8" d="m223 29 3 10 10 3-10 3-3 10-3-10-10-3 10-3ZM68 152l2 7 7 2-7 2-2 7-2-7-7-2 7-2Z"/>
+</svg></div>
+<h1>Just between us.</h1>
+<p id="intro">Open one chat from your phone on this screen. Your phone stays in control.</p>
+<button id="start" class="primary">Link my phone →</button>
+<div id="scan" hidden>
+<canvas width="300" height="300" aria-label="Scan with your phone camera"></canvas>
+<p>Scan with your phone camera. Copy the link code and paste it in a verified Standard chat under <b>Link browser</b>.</p>
+</div>
+<div id="verify" hidden><h2>Compare on your phone</h2><strong id="code"></strong><p>Approve on your phone only when both codes match.</p></div>
+<button id="join" class="outline" hidden>Cancel linking</button>
+<p id="status" role="status"></p>
+<button id="privacy" class="muted">How privacy works</button>
+</section>
+<section id="room" hidden>
+<div class="bar"><div><b>Private chat</b><div id="state" role="status">Connecting…</div></div><button class="outline" id="leave">Unlink</button></div>
+<div id="messages" role="log" aria-label="Messages"></div>
+<small id="note">Review and send drafts on your phone.</small><form id="composer" hidden><input id="body" maxlength="1800" placeholder="Draft for phone" aria-label="Message" required autocomplete="off" spellcheck="false"><button class="primary" aria-label="Send draft to phone">↑</button></form>
+</section>
+</main>
+<dialog id="sheet"><h2 id="title"></h2><p id="detail"></p><button class="primary" id="ok">Done</button></dialog><noscript>JavaScript is required to use Seyru Web.</noscript>
+</body></html>

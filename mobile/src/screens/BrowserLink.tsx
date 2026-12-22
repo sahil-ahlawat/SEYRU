@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AppState, NativeModules, Text, TextInput, View } from 'react-native';
+import { validateApiRequestUrl } from '../api/endpointPolicy';
+import type { SeyruNativeModuleSpec } from '../native/SeyruSecurityBridge';
 import { Button } from '../components/Button';
 import type { OpaqueMessageHandle } from '../native/types';
 
@@ -25,8 +27,8 @@ export function BrowserLink({ generation, messages, draft, onDraft }: Props): Re
   const [code, setCode] = useState('');
   const [proposal, setProposal] = useState('');
   const current = useRef<Link | null>(null);
-  const run = (op: string, payload = ''): Promise<string> =>
-    NativeModules.SeyruSecurityModule.webCompanion(op, payload, generation);
+  const run = (op: Parameters<SeyruNativeModuleSpec['webCompanion']>[0], payload = ''): Promise<string> =>
+    (NativeModules.SeyruSecurityModule as SeyruNativeModuleSpec).webCompanion(op, payload, generation);
 
   function close(link: Link | null) {
     if (link !== current.current) return;
@@ -76,7 +78,7 @@ export function BrowserLink({ generation, messages, draft, onDraft }: Props): Re
     if (!/^[a-f0-9]{32}\.[A-Za-z0-9_-]{87}$/.test(token) || current.current) return;
     setValue('');
     setPhase('waiting');
-    const ws = new WebSocket('wss://seyruu-api.varjiis.com/v1/web-link');
+    const ws = new WebSocket(validateApiRequestUrl('wss://seyruu-api.varjiis.com', '/v1/web-link'));
     const link: Link = { ws, seq: 0, rx: 0, approved: false, queue: Promise.resolve() };
     current.current = link;
     link.expiry = setTimeout(() => close(link), 90000);

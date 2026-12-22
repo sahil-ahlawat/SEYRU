@@ -1,0 +1,33 @@
+name: Seyru Web certificate
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: seyru-production-deploy
+  cancel-in-progress: false
+jobs:
+  certificate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - name: Verify web DNS
+        run: |
+          set -eu
+          test "$(getent ahostsv4 seyru.varjiis.com | awk '{print $1}' | sort -u)" = "146.56.55.123"
+      - name: Issue web certificate using the existing ACME account and webroot
+        env:
+          KEY: ${{ secrets.API_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d=$(mktemp -d)
+          trap 'rm -rf "$d"' EXIT
+          printf '%s\n' "$KEY" > "$d/api"
+          unset KEY
+          ssh -i "$d/api" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 -o UserKnownHostsFile="$d/hosts" -o StrictHostKeyChecking=accept-new ubuntu@146.56.55.123 'set -eu
+            sudo -n test -d /var/www/certbot
+            sudo -n certbot show_account >/dev/null
+            sudo -n certbot certonly --cert-name seyru.varjiis.com --webroot -w /var/www/certbot -d seyru.varjiis.com --non-interactive --keep-until-expiring
+            sudo -n openssl x509 -in /etc/letsencrypt/live/seyru.varjiis.com/fullchain.pem -noout -checkhost seyru.varjiis.com -dates'

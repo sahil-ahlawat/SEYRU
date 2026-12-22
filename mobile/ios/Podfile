@@ -81,6 +81,15 @@ target 'Seyru' do
       agg.user_project.native_targets.each do |native_target|
         next unless native_target.name == 'Seyru' || native_target.name == 'SeyruTests'
         native_target.build_configurations.each do |bc|
+          # Static CocoaPods archives do not propagate the Rust linker input to the app.
+          if native_target.name == 'Seyru'
+            bc.build_settings['SEYRU_FFI_TRIPLE[sdk=iphoneos*]'] = 'aarch64-apple-ios'
+            bc.build_settings['SEYRU_FFI_TRIPLE[sdk=iphonesimulator*][arch=arm64]'] = 'aarch64-apple-ios-sim'
+            bc.build_settings['SEYRU_FFI_TRIPLE[sdk=iphonesimulator*][arch=x86_64]'] = 'x86_64-apple-ios'
+            archive = '$(OBJROOT)/Pods.build/libsignal_ffi/target/$(SEYRU_FFI_TRIPLE)/release/libsignal_ffi.a'
+            flags = Array(bc.build_settings['OTHER_LDFLAGS'] || '$(inherited)')
+            bc.build_settings['OTHER_LDFLAGS'] = (flags + [archive]).uniq
+          end
           bc.build_settings['SWIFT_PRECOMPILE_BRIDGING_HEADER'] = 'NO'
           bc.build_settings['CLANG_ENABLE_EXPLICIT_MODULES'] = 'NO'
           bc.build_settings['SWIFT_ENABLE_EXPLICIT_MODULES'] = 'NO'

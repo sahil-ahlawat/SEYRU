@@ -26,6 +26,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
 
     override fun getName(): String = "SeyruSecurityModule"
 
+    private val profile = reactContext.getSharedPreferences("seyru_profile_v1", android.content.Context.MODE_PRIVATE)
     private val keystore = SeyruKeystoreManager(reactContext)
     private val database = SeyruDatabase(reactContext)
     private val signalEngine = SeyruSignalEngine(database)
@@ -116,6 +117,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
     }
 
     private fun emitGuardSnapshot(snap: GuardSnapshot) {
+        if (snap.state == GuardState.VISIBLE) profile.edit().putString("mode", snap.mode.name).apply()
         if (!reactContext.hasActiveReactInstance()) return
         reactContext
             .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
@@ -172,11 +174,19 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun getGuardSnapshot(promise: Promise) {
-        promise.resolve(snapshotToWritableMap(fsm.snapshot()))
+        val saved = profile.getString("mode", null)
+        if (saved != null && fsm.snapshot().lastReason == GuardLossReason.INITIAL && fsm.snapshot().state == GuardState.LOCKED) {
+            fsm.setMode(ProtectionMode.values().firstOrNull { it.name == saved } ?: ProtectionMode.HIGH)
+        }
+        promise.resolve(snapshotToWritableMap(fsm.snapshot()).apply { putBoolean("profileReady", saved != null) })
     }
 
     @ReactMethod
     fun initializeIdentity(modeStr: String, acceptedTermsVersion: String, promise: Promise) {
+        if (profile.contains("mode")) {
+            promise.reject("ALREADY_SET_UP", "Unlock your existing profile")
+            return
+        }
         val mode = when (modeStr) {
             "standard" -> ProtectionMode.STANDARD
             "maximum" -> ProtectionMode.MAXIMUM
@@ -278,6 +288,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             "maximum" -> ProtectionMode.MAXIMUM
             else -> ProtectionMode.HIGH
         }
+        profile.edit().putString("mode", mode.name).apply()
         fsm.setMode(mode)
         promise.resolve(snapshotToWritableMap(fsm.snapshot()))
     }
@@ -1091,6 +1102,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         fsm.lock(GuardLossReason.USER_LOCK)
         database.wipeAll()
         keystore.wipeKeys()
+        profile.edit().clear().apply()
         promise.resolve(
             Arguments.createMap().apply {
                 putBoolean("erased", true)

@@ -10,6 +10,8 @@ import type {
 } from './types';
 
 export interface SeyruNativeModuleSpec {
+  requestMediaPermission(kind: 'camera' | 'microphone' | 'notifications'): Promise<boolean>;
+  confirmGuardFrame(generation: number, state: string): Promise<boolean>;
   getCapabilities(): Promise<DeviceCapabilities>;
   getGuardSnapshot(): Promise<GuardSnapshot>;
   initializeIdentity(mode: ProtectionMode, acceptedTermsVersion: string): Promise<GuardSnapshot>;
@@ -189,6 +191,14 @@ export class SeyruSecurityBridge {
     const snap = await this.requireModule().initializeIdentity(mode, acceptedTermsVersion);
     this.activeGeneration = snap.sessionGeneration;
     return snap;
+  }
+
+  async requestMediaPermission(kind: 'camera' | 'microphone' | 'notifications'): Promise<boolean> {
+    return this.requireModule().requestMediaPermission(kind);
+  }
+
+  async confirmGuardFrame(guard: GuardSnapshot): Promise<boolean> {
+    return this.requireModule().confirmGuardFrame(guard.sessionGeneration, guard.state);
   }
 
   async requestUnlock(): Promise<GuardSnapshot> {

@@ -57,8 +57,39 @@ describe('Visual & accessibility invariants across all screens (T11, P01-P10)', 
     });
     const text = JSON.stringify(tree?.toJSON());
     expect(text).toContain('Just between us.');
-    expect(text).toContain('Set up this device');
+    expect(text).toContain('Create private profile');
     expect(text).not.toContain('Mira Rao');
+  });
+
+  test('High shows local face disclosure before setup, Standard skips camera', () => {
+    let tree!: renderer.ReactTestRenderer;
+    renderer.act(() => {
+      tree = renderer.create(React.createElement(App));
+    });
+    const props = () => tree.root.findByType(OnboardingScreen).props;
+    renderer.act(() => { props().onToggleTerms(true); props().onSetStep('mode_select'); });
+    expect(props().selectedMode).toBe('high');
+    const complete = jest.fn();
+    const step = jest.fn();
+    const renderMode = (selectedMode: 'standard' | 'high') => {
+      renderer.act(() => {
+        tree.update(React.createElement(OnboardingScreen, {
+          ...props(), selectedMode, onCompleteSetup: complete, onSetStep: step,
+          capabilities: { ...props().capabilities, biometricEnrolled: true, frontCameraAvailable: true },
+        }));
+      });
+      renderer.act(() => { tree.root.findByProps({ testID: 'onboarding-mode-continue' }).props.onPress(); });
+    };
+    renderMode('high');
+    expect(step).toHaveBeenCalledWith('camera_disclosure');
+    expect(complete).not.toHaveBeenCalled();
+    renderMode('standard');
+    expect(complete).toHaveBeenCalledTimes(1);
+    renderer.act(() => { tree.update(React.createElement(OnboardingScreen, { ...props(), step: 'camera_disclosure' })); });
+    const disclosure = JSON.stringify(tree.toJSON());
+    expect(disclosure).toContain('Allow camera and scan face');
+    expect(disclosure).toContain('never saves or uploads');
+    renderer.act(() => { tree.unmount(); });
   });
 
   test('LockScreen never exposes contact names or previews', () => {

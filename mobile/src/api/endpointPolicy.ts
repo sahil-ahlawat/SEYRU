@@ -55,63 +55,31 @@ export function isPermittedApiPath(pathname: string): boolean {
   );
 }
 
-export function validateApiBaseUrl(rawUrl: string, allowLocalTest = false): URL {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
+// RN 0.76 throws on URL.username and other browser URL getters at startup.
+// Accept only a bare ASCII origin and construct requests from validated parts.
+export function validateApiBaseUrl(rawUrl: string, allowLocalTest = false) {
+  const match = /^(https?:|wss?:)\/\/([a-zA-Z0-9.-]+)(?::([1-9][0-9]{0,4}))?\/?$/.exec(rawUrl);
+  if (!match || match[0] !== rawUrl || Number(match[3]) > 65535) {
     throw new Error('Malformed API endpoint URL.');
   }
-
-  if (parsed.username !== '' || parsed.password !== '' || rawUrl.includes('@')) {
-    throw new Error('Userinfo credentials are forbidden in endpoint URLs.');
+  const protocol = match[1];
+  const hostname = match[2].toLowerCase();
+  const port = match[3] || '';
+  const local = allowLocalTest && ['127.0.0.1', '10.0.2.2', 'localhost'].includes(hostname);
+  const secure = protocol === 'https:' || protocol === 'wss:';
+  if (!local && (!secure || hostname !== PRODUCTION_API_HOST || (port && port !== '443'))) {
+    throw new Error('Untrusted API origin.');
   }
-
-  const hostLower = parsed.hostname.toLowerCase();
-  if (!isAsciiHostname(hostLower)) {
-    throw new Error('Non-ASCII or punycode hostnames are rejected.');
-  }
-
-  const isLocalHost = hostLower === '127.0.0.1' || hostLower === '10.0.2.2' || hostLower === 'localhost';
-  if (allowLocalTest && isLocalHost) {
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' && parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:') {
-      throw new Error('Unsupported scheme for local test endpoint.');
-    }
-    return parsed;
-  }
-
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'wss:') {
-    throw new Error('Cleartext schemes are forbidden outside local tests.');
-  }
-
-  if (hostLower !== PRODUCTION_API_HOST) {
-    throw new Error(`Untrusted API host rejected: ${hostLower}`);
-  }
-
-  if (parsed.port !== '' && parsed.port !== '443') {
-    throw new Error(`Non-443 API port rejected: ${parsed.port}`);
-  }
-
-  if (parsed.pathname !== '/' && parsed.pathname !== '') {
-    throw new Error('Base endpoint URL must not embed custom path prefixes.');
-  }
-
-  return parsed;
+  const host = port && port !== (secure ? '443' : '80') ? hostname + ':' + port : hostname;
+  return { protocol, host, hostname, port };
 }
 
 export function validateApiRequestUrl(baseUrl: string, path: string, allowLocalTest = false): string {
   const base = validateApiBaseUrl(baseUrl, allowLocalTest);
-  if (!path.startsWith('/') || path.includes('..') || path.includes('@')) {
+  if (!/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path) || !isPermittedApiPath(path)) {
     throw new Error('Invalid API request path.');
   }
-  const full = new URL(path, `${base.protocol}//${base.host}`);
-  if (full.hostname.toLowerCase() !== base.hostname.toLowerCase() || full.port !== base.port) {
-    throw new Error('Request URL escaped validated origin.');
-  }
-  if (!isPermittedApiPath(full.pathname)) {
-    throw new Error(`Disallowed API path: ${full.pathname}`);
-  }
-  return full.toString();
+  return base.protocol + '//' + base.host + path;
 }
 
 export function validateTurnUri(uri: string): boolean {

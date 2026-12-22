@@ -75,3 +75,52 @@ jobs:
           name: seyru-android-debug-apk
           path: dist-android/
           if-no-files-found: error
+
+  launch-check:
+    needs: android-debug-apk
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [30, 36]
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: seyru-android-debug-apk
+          path: dist-android
+      - name: Verify standalone launch and resume without pre-granted permissions
+        env:
+          API: ${{ matrix.api }}
+        run: |
+          set -euo pipefail
+          sha256sum -c dist-android/SHA256SUMS.txt
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          image="system-images;android-$API;google_apis;x86_64"
+          sdkmanager 'platform-tools' 'emulator' "$image"
+          echo no | avdmanager create avd --name test --package "$image" --force
+          if [[ ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          emulator -avd test -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-front emulated > /tmp/avd.log 2>&1 &
+          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
+          timeout 240 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do sleep 3; done' || { tail -30 /tmp/avd.log; exit 1; }
+          adb shell input keyevent 82
+          adb install dist-android/*.apk
+          adb logcat -c
+          pkg=app.seyru.mobile.dev
+          check_ui() {
+            for i in {1..8}; do
+              sleep 2
+              if adb shell uiautomator dump /sdcard/seyru.xml >/dev/null && adb shell cat /sdcard/seyru.xml | grep -E 'Create private profile|Just between us' >/dev/null; then
+                echo "Verified onboarding on API $API"
+                return 0
+              fi
+            done
+            adb logcat -d -s AndroidRuntime:E ReactNativeJS:E SoLoader:E | tail -50 || true
+            return 1
+          }
+          adb shell am start -W -n "$pkg/app.seyru.mobile.MainActivity"
+          check_ui
+          adb shell input keyevent HOME
+          sleep 2
+          adb shell am start -W -n "$pkg/app.seyru.mobile.MainActivity"
+          check_ui

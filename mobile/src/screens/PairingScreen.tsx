@@ -1,278 +1,144 @@
-import React, { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Banner } from '../components/Banner';
-import { Button } from '../components/Button';
-import { ScreenShell } from '../components/ScreenShell';
-import { en } from '../i18n/en';
-import { tokens } from '../theme/tokens';
-import type { NativeErrorPayload, PairingVerificationInfo } from '../native/types';
+import React, {useEffect, useRef, useState} from 'react';
+import {Image, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
+import {Button} from '../components/Button';
+import {ScreenShell} from '../components/ScreenShell';
+import {tokens} from '../theme/tokens';
+import {Pairing, type PairView} from '../api/pairing';
+import type {SeyruSyncCoordinator} from '../api/syncCoordinator';
+import {seyruBridge} from '../native/SeyruSecurityBridge';
+import type {ProtectionMode} from '../native/types';
 
-interface PairingScreenProps {
-  cameraAvailable: boolean;
-  activeInvite: { inviteId: string; qrPayload: string; expiresAtUtc: string } | null;
-  pendingVerification: PairingVerificationInfo | null;
-  error: NativeErrorPayload | null;
-  onGenerateInvite: () => void;
-  onCancelInvite: () => void;
-  onInspectPayload: (payload: string) => void;
-  onConfirmPairing: (inviteId: string, alias: string) => void;
-  onRejectPairing: () => void;
+type Props = {
+  generation: number;
+  mode: ProtectionMode;
+  coordinator: SeyruSyncCoordinator;
   onBack: () => void;
+  onDone: () => Promise<void>;
   onLockNow: () => void;
-  onDismissError: () => void;
+};
+
+export function PairingScreen({generation,mode,coordinator,onBack,onDone,onLockNow}:Props) {
+  const active = useRef<Pairing|null>(null);
+  const [view,setView] = useState<PairView>({step:'start'});
+  const [alias,setAlias] = useState('');
+  const [notice,setNotice] = useState('');
+  const [busy,setBusy] = useState(false);
+  const [scan,setScan] = useState(false);
+  const [now,setNow] = useState(Date.now());
+  const done = useRef(onDone);
+  done.current = onDone;
+
+  function stop() {
+    active.current?.stop();
+    active.current = null;
+    void seyruBridge.pairDevice('stop','{}',generation).catch(() => undefined);
+  }
+  function reset(label = '') {
+    stop();
+    setView({step:'start'});
+    setAlias('');
+    setNotice(label);
+    setScan(false);
+    setBusy(false);
+  }
+  async function update(pair:Pairing, name?:string) {
+    try {
+      await pair.poll(name);
+      if (active.current !== pair) return;
+      setView(pair.view);
+      if (pair.view.step === 'complete') {
+        active.current = null;
+        await done.current().catch(() => setNotice('Contact saved. Unlock again to refresh your inbox.'));
+      }
+    } catch {
+      if (active.current === pair) reset('Pairing ended. Check your connection and try a new code.');
+    } finally {
+      if (active.current === pair && name !== undefined) setBusy(false);
+    }
+  }
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const pair = active.current;
+      const time = Date.now();
+      if (!pair || !('until' in pair.view)) return;
+      setNow(time);
+      if (time >= pair.view.until) reset('Code expired. Start again.');
+      else if (pair.view.step !== 'compare') void update(pair);
+    }, 1500);
+    return () => { clearInterval(timer); stop(); };
+  }, [generation,mode]);
+
+  async function begin(read:boolean) {
+    if (active.current) return;
+    const native = (op:string,data:Record<string,unknown>) => seyruBridge.pairDevice(op,JSON.stringify(data),generation);
+    const pair = new Pairing(coordinator.gateway,native,() => coordinator.issuePairRoute(mode,generation),mode);
+    active.current = pair;
+    setBusy(true);
+    setNotice('');
+    try {
+      let ticket: string|undefined;
+      if (read) {
+        if (!(await seyruBridge.requestMediaPermission('camera'))) throw Error('Allow camera access in Settings to scan a code.');
+        if (active.current !== pair) return;
+        setScan(true);
+        ticket = await native('scan',{});
+        if (active.current !== pair) return;
+        setScan(false);
+        if (!ticket) throw Error('No code found. Move closer and try again.');
+      }
+      await pair.start(ticket);
+      if (pair === active.current) { setNow(Date.now()); setView(pair.view); setBusy(false); }
+    } catch (error) {
+      if (pair === active.current) {
+        const message = error instanceof Error ? error.message : '';
+        reset(/^(Device verification|Allow camera|No code|Choose the same|Invalid or expired)/.test(message)
+          ? message : 'Could not connect. Check both phones and try a fresh code.');
+      }
+    }
+  }
+
+  return <ScreenShell title="Add a contact" onBack={onBack} onLockNow={onLockNow}>
+    <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      {seyruBridge.pairLab && <Text style={styles.accent}>USB test build · local relay only</Text>}
+      {!!notice && <Text accessibilityRole="alert" style={styles.body}>{notice}</Text>}
+      {view.step === 'start' && !busy && <>
+        <Text style={styles.heading}>Pair in person</Text>
+        <Text style={styles.body}>Use {mode} mode on both phones. Show your code on one phone and scan it on the other.</Text>
+        <Button title="Show my QR code" variant="primary" onPress={() => void begin(false)}/>
+        <Button title="Scan a QR code" variant="secondary" onPress={() => void begin(true)}/>
+        <Text style={styles.note}>Camera frames stay on this phone. Share your code only with the person you want to add.</Text>
+      </>}
+      {view.step === 'start' && busy && <Text style={styles.body}>{scan ? mode === 'standard'
+        ? 'Point the rear camera at their code. Scanning for 30 seconds…'
+        : 'Hold their code beside your face, facing your front camera. Keep your face visible.' : 'Connecting…'}</Text>}
+      {view.step === 'waiting' && <>
+        <Text style={styles.heading}>Scan on the other phone</Text>
+        <View style={styles.frame}><Image accessibilityLabel="Temporary contact QR code" style={styles.qr}
+          source={{uri:'data:image/png;base64,'+view.qr}} resizeMode="contain"/></View>
+      </>}
+      {view.step === 'compare' && <>
+        <Text style={styles.heading}>Do the codes match?</Text>
+        <Text style={styles.body}>Check every group on both phones. If any differ, cancel.</Text>
+        <Text style={styles.code}>{view.code}</Text>
+        <TextInput style={styles.input} accessibilityLabel="Contact name" maxLength={48} value={alias}
+          autoCorrect={false} placeholderTextColor={tokens.colors.muted} placeholder="Name on this phone" onChangeText={setAlias}/>
+        <Button title="Codes match" variant="primary" disabled={busy || !alias.trim()}
+          onPress={() => { if (active.current) {setBusy(true); void update(active.current,alias);} }}/>
+      </>}
+      {view.step === 'approved' && <Text style={styles.heading}>Waiting for their approval…</Text>}
+      {view.step === 'complete' && <Text style={styles.heading}>Contact added</Text>}
+      {'until' in view && <Text style={styles.note}>Expires in {Math.max(0,Math.ceil((view.until-now)/1000))} seconds</Text>}
+      {(busy || view.step !== 'start') && view.step !== 'complete' &&
+        <Button variant="secondary" title="Cancel pairing" onPress={() => reset()}/>}
+    </ScrollView>
+  </ScreenShell>;
 }
 
-export function PairingScreen({
-  cameraAvailable,
-  activeInvite,
-  pendingVerification,
-  error,
-  onGenerateInvite,
-  onCancelInvite,
-  onInspectPayload,
-  onConfirmPairing,
-  onRejectPairing,
-  onBack,
-  onLockNow,
-  onDismissError,
-}: PairingScreenProps): React.JSX.Element {
-  const [tab, setTab] = useState<'show' | 'scan' | 'transfer'>('show');
-  const [pastedPayload, setPastedPayload] = useState('');
-  const [alias, setAlias] = useState('');
-
-  return (
-    <ScreenShell
-      title={en.pairing.title}
-      onBack={onBack}
-      onLockNow={onLockNow}
-    >
-      <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-        {error ? (
-          <Banner message={error.message} tone="danger" onDismiss={onDismissError} />
-        ) : null}
-
-        {pendingVerification ? (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>{en.pairing.verifyTitle}</Text>
-            <Text style={styles.cardBody}>{en.pairing.verifyBody}</Text>
-            <View style={styles.codeBox}>
-              <Text selectable style={styles.safetyCode}>
-                {pendingVerification.safetyCode}
-              </Text>
-              <Text style={styles.fingerprint}>
-                ID: {pendingVerification.peerIdentityFingerprint}
-              </Text>
-            </View>
-            <Text style={styles.inputLabel}>{en.pairing.aliasLabel}</Text>
-            <TextInput
-              testID="pairing-alias-input"
-              value={alias}
-              onChangeText={setAlias}
-              placeholder={en.pairing.aliasPlaceholder}
-              placeholderTextColor={tokens.colors.muted}
-              autoComplete="off"
-              autoCorrect={false}
-              style={styles.input}
-            />
-            <View style={styles.row}>
-              <Button
-                variant="secondary"
-                title={en.pairing.rejectPair}
-                onPress={onRejectPairing}
-                style={styles.flex}
-              />
-              <Button
-                testID="pairing-confirm-btn"
-                variant="primary"
-                disabled={alias.trim().length === 0}
-                title={en.pairing.confirmPair}
-                onPress={() => onConfirmPairing(pendingVerification.inviteId, alias.trim())}
-                style={styles.flex}
-              />
-            </View>
-          </View>
-        ) : (
-          <>
-            <View style={styles.tabs}>
-              <Button
-                compact
-                variant={tab === 'show' ? 'primary' : 'secondary'}
-                title={en.pairing.showQrTab}
-                onPress={() => setTab('show')}
-                style={styles.flex}
-              />
-              <Button
-                compact
-                variant={tab === 'scan' ? 'primary' : 'secondary'}
-                disabled={!cameraAvailable}
-                title={en.pairing.scanQrTab}
-                onPress={() => setTab('scan')}
-                style={styles.flex}
-              />
-              <Button
-                compact
-                variant={tab === 'transfer' ? 'primary' : 'secondary'}
-                title={en.pairing.accessibleTransferTab}
-                onPress={() => setTab('transfer')}
-                style={styles.flex}
-              />
-            </View>
-
-            {tab === 'show' ? (
-              <View style={styles.card}>
-                {activeInvite ? (
-                  <>
-                    <Text style={styles.cardTitle}>
-                      {en.pairing.expiryPrefix}: {activeInvite.expiresAtUtc}
-                    </Text>
-                    <View style={styles.codeBox}>
-                      <Text selectable style={styles.payloadText}>
-                        {activeInvite.qrPayload}
-                      </Text>
-                    </View>
-                    <Button
-                      variant="secondary"
-                      title={en.pairing.cancelInvite}
-                      onPress={onCancelInvite}
-                    />
-                  </>
-                ) : (
-                  <Button
-                    testID="pairing-generate-btn"
-                    variant="primary"
-                    title={en.pairing.generateInvite}
-                    onPress={onGenerateInvite}
-                  />
-                )}
-              </View>
-            ) : null}
-
-            {tab === 'scan' ? (
-              <View style={styles.card}>
-                <Text style={styles.cardBody}>
-                  Isolated native camera scanner activates here with conversation pixels hidden.
-                </Text>
-                <TextInput
-                  value={pastedPayload}
-                  onChangeText={setPastedPayload}
-                  placeholder={en.pairing.pasteInviteLabel}
-                  placeholderTextColor={tokens.colors.muted}
-                  autoComplete="off"
-                  autoCorrect={false}
-                  style={styles.input}
-                />
-                <Button
-                  variant="primary"
-                  disabled={pastedPayload.trim().length === 0}
-                  title={en.onboarding.continueAction}
-                  onPress={() => onInspectPayload(pastedPayload.trim())}
-                />
-              </View>
-            ) : null}
-
-            {tab === 'transfer' ? (
-              <View style={styles.card}>
-                <Text style={styles.cardBody}>
-                  {en.pairing.accessibleTransferDisclosure}
-                </Text>
-                <TextInput
-                  testID="pairing-paste-input"
-                  value={pastedPayload}
-                  onChangeText={setPastedPayload}
-                  placeholder={en.pairing.pasteInviteLabel}
-                  placeholderTextColor={tokens.colors.muted}
-                  autoComplete="off"
-                  autoCorrect={false}
-                  multiline
-                  style={[styles.input, styles.multiline]}
-                />
-                <Button
-                  testID="pairing-inspect-btn"
-                  variant="primary"
-                  disabled={pastedPayload.trim().length === 0}
-                  title={en.onboarding.continueAction}
-                  onPress={() => onInspectPayload(pastedPayload.trim())}
-                />
-              </View>
-            ) : null}
-          </>
-        )}
-      </ScrollView>
-    </ScreenShell>
-  );
-}
-
+const c = tokens.colors;
 const styles = StyleSheet.create({
-  scroll: {
-    gap: tokens.space.base,
-    paddingBottom: tokens.space.xl,
-  },
-  tabs: {
-    flexDirection: 'row',
-    gap: tokens.space.sm,
-  },
-  card: {
-    backgroundColor: tokens.colors.surface,
-    borderRadius: tokens.radius.panel,
-    padding: tokens.space.lg,
-    gap: tokens.space.md,
-  },
-  cardTitle: {
-    color: tokens.colors.text,
-    fontSize: tokens.type.body,
-    fontWeight: '700',
-  },
-  cardBody: {
-    color: tokens.colors.muted,
-    fontSize: tokens.type.small,
-    lineHeight: 20,
-  },
-  codeBox: {
-    backgroundColor: tokens.colors.ink,
-    borderRadius: tokens.radius.bubble,
-    padding: tokens.space.base,
-    gap: tokens.space.xs,
-    borderWidth: 1,
-    borderColor: tokens.colors.mintBorder,
-  },
-  safetyCode: {
-    color: tokens.colors.mint,
-    fontSize: tokens.type.title,
-    fontWeight: '700',
-    letterSpacing: 1.5,
-  },
-  fingerprint: {
-    color: tokens.colors.muted,
-    fontSize: tokens.type.small,
-  },
-  payloadText: {
-    color: tokens.colors.text,
-    fontSize: tokens.type.small,
-  },
-  inputLabel: {
-    color: tokens.colors.text,
-    fontSize: tokens.type.small,
-    fontWeight: '600',
-  },
-  input: {
-    backgroundColor: tokens.colors.ink,
-    color: tokens.colors.text,
-    borderRadius: tokens.radius.bubble,
-    paddingHorizontal: tokens.space.base,
-    paddingVertical: tokens.space.md,
-    fontSize: tokens.type.body,
-    borderWidth: 1,
-    borderColor: tokens.colors.raised,
-  },
-  multiline: {
-    minHeight: 88,
-    textAlignVertical: 'top',
-  },
-  row: {
-    flexDirection: 'row',
-    gap: tokens.space.sm,
-  },
-  flex: {
-    flex: 1,
-  },
+  scroll:{padding:22,gap:18}, heading:{fontSize:25,fontWeight:'600',color:c.text},
+  body:{fontSize:16,lineHeight:24,color:c.text}, note:{fontSize:14,lineHeight:21,color:c.muted},
+  accent:{color:c.mint,fontWeight:'600'},code:{fontSize:22,letterSpacing:1,lineHeight:34,textAlign:'center',color:c.mint},
+  frame:{backgroundColor:'#fff',padding:14,borderRadius:18,alignSelf:'center',width:'96%',maxWidth:340},
+  qr:{width:'100%',aspectRatio:1},input:{backgroundColor:c.surface,borderRadius:12,padding:16,color:c.text,fontSize:17},
 });

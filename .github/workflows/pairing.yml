@@ -1,0 +1,137 @@
+name: Pairing lab
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - "design/**"
+      - ".github/workflows/pairing.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - "design/**"
+      - ".github/workflows/pairing.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-pairing:
+    timeout-minutes: 35
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95 # v5.6.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: 'platform-tools'
+
+      - name: Install Android platforms, build-tools, and NDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;26.1.10909125"
+
+      - name: Install mobile dependencies
+        run: npm --prefix mobile ci --no-audit --no-fund
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.24.0"
+          cache-dependency-path: server/go.sum
+      - name: Build isolated test clients and relay
+        run: |
+          mkdir lab
+          (cd mobile/android && ./gradlew -PpairLab=true -PembedDebugBundle=true assembleDebug assembleDebugAndroidTest)
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk lab/Seyru-Lab.apk
+          CGO_ENABLED=0 go -C server build -o ../lab/relay ./cmd/seyru-server
+          cat >lab/start.sh <<'BASH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          cd "$(dirname "$0")"
+          test "$#" = 2 && test "$1" != "$2" || { echo "Pass two different device serials from adb devices"; exit 1; }
+          adb=adb
+          if ! command -v adb >/dev/null; then adb=adb.exe; fi
+          temp=$(mktemp -d)
+          cleanup() {
+            for device in "$@"; do "$adb" -s "$device" reverse --remove tcp:8787 || true; done
+            rm -rf -- "$temp"
+          }
+          trap 'cleanup "$@"' EXIT
+          for device in "$@"; do
+            "$adb" -s "$device" install -r Seyru-Lab.apk
+            "$adb" -s "$device" reverse tcp:8787 tcp:8787
+          done
+          export SEYRU_LISTEN_ADDR=127.0.0.1:8787 SEYRU_ADMIN_ADDR=127.0.0.1:8788
+          export SEYRU_ATTESTATION_MODE=dev_isolated SEYRU_DB_PATH="$temp/relay.db" SEYRU_BLOB_DIR="$temp/blobs"
+          export SEYRU_CAP_HMAC_KEY="$(openssl rand -hex 32)" SEYRU_TURN_SECRET="$(openssl rand -hex 32)"
+          chmod +x relay
+          ./relay
+          BASH
+          cat >lab/README.txt <<'TXT'
+          Use two USB-connected Android test devices, a trusted Linux x86-64 PC or WSL2 with localhost forwarding, adb and openssl.
+          Enable USB debugging and authorize this PC. Run adb devices (or adb.exe devices from WSL).
+          Reserve port 8787 on both phones. Run bash start.sh SERIAL1 SERIAL2 here, substituting the two serials.
+          It installs a separate debug app and connects both phones to a temporary relay. Keep this window open.
+          Launch the app labelled internally as USB test build on Add a contact. Use Standard on both devices.
+          On one phone show a QR. On the other scan it. Compare every group and approve on both only if identical.
+          Wait for both inboxes. Exchange test text in both directions. Send an attachment with both chats open.
+          Use disposable data only. There is no production verification or push. Ctrl+C ends this session.
+          Uninstall app.seyru.mobile.dev.pairlab from test devices afterwards and disable USB debugging.
+          TXT
+          (cd lab && sha256sum relay Seyru-Lab.apk start.sh >SHA256SUMS)
+      - name: Run Android Signal exchange and replay checks
+        env:
+          API: "30"
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          image="system-images;android-$API;google_apis;x86_64"
+          sdkmanager 'platform-tools' 'emulator' "$image"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --name seyru --package "$image" --path "$ANDROID_AVD_HOME/seyru.avd" --force
+          if [[ ! -f "$ANDROID_AVD_HOME/seyru.ini" ]]; then
+            test -f "$ANDROID_AVD_HOME/seyru.avd/config.ini"
+            printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-%s\n' "$ANDROID_AVD_HOME/seyru.avd" "$API" > "$ANDROID_AVD_HOME/seyru.ini"
+          fi
+          emulator -list-avds | grep -Fx seyru
+          if [[ ! -w /dev/kvm ]]; then sudo setfacl -m "u:$(id -un):rw" /dev/kvm; fi
+          emulator -avd seyru -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -camera-front emulated > /tmp/avd.log 2>&1 &
+          export EMULATOR_PID=$!
+          trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
+          timeout 240 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do kill -0 "$EMULATOR_PID" || exit 1; sleep 3; done' || { tail -30 /tmp/avd.log; exit 1; }
+          adb shell input keyevent 82
+          adb install lab/Seyru-Lab.apk
+          adb install mobile/android/app/build/outputs/apk/androidTest/debug/*.apk
+          adb shell am instrument -w app.seyru.mobile.dev.pairlab.test/androidx.test.runner.AndroidJUnitRunner | tee /tmp/result
+          grep -F 'OK (1 test)' /tmp/result
+      - name: Upload isolated Android lab
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: seyru-pairing-lab
+          path: lab/
+          if-no-files-found: error

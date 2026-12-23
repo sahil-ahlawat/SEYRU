@@ -402,7 +402,9 @@ public final class SeyruSignalEngine {
               let ctData = Data(base64Encoded: ctB64) else {
             throw NSError(domain: "SeyruSignal", code: -6)
         }
-        let msgTypeRaw = UInt8((wireObj["type"] as? NSNumber)?.intValue ?? Int(CiphertextMessage.MessageType.whisper.rawValue))
+        guard let rawType = wireObj["type"] as? Int, let msgTypeRaw = UInt8(exactly:rawType),
+              msgTypeRaw == CiphertextMessage.MessageType.preKey.rawValue || msgTypeRaw == CiphertextMessage.MessageType.whisper.rawValue
+        else { throw URLError(.cannotDecodeContentData) }
 
         let plainBytes: [UInt8]
         if msgTypeRaw == CiphertextMessage.MessageType.preKey.rawValue {

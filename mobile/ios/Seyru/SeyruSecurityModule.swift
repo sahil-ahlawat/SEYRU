@@ -1055,7 +1055,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         let replayKey = "\(routeId):\(deliveryId)"
         if isMax {
-            if !volatileReplayIds.insert(replayKey).inserted {
+            if volatileReplayIds.contains(replayKey) {
                 resolve(["handled": false])
                 return
             }
@@ -1064,11 +1064,13 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                 resolve(["handled": false])
                 return
             }
-            database?.recordReplayMarker(marker: replayKey, expiresAtMs: nowMs + 48 * 60 * 60_000)
         }
 
         do {
             let dec = try engine.decryptIncoming(masterKey: key, routeId: routeId, envelopeBase64: payloadBase64)
+            guard dec.targetDeliveryId == deliveryId, ["text","receipt","attachment"].contains(dec.kind) else { throw invalid }
+            if isMax { volatileReplayIds.insert(replayKey) }
+            else { database?.recordReplayMarker(marker:replayKey, expiresAtMs:nowMs + 48 * 60 * 60_000) }
             if dec.kind == "attachment" {
                 let body = try mediaBody(routeId, dec.bodyText, key, incoming: true, live: liveOnly)
                 resolve(["handled": true, "attachment": body])

@@ -699,115 +699,103 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         promise.resolve(arr)
     }
 
-    @ReactMethod
-    fun createInvite(generation: Double, promise: Promise) {
-        if (!fsm.isVisible(generation.toLong())) {
-            promise.reject("STALE_SESSION", "Session locked or stale")
-            return
-        }
-        val inviteId = UUID.randomUUID().toString()
-        val routeId = UUID.randomUUID().toString().replace("-", "")
-        val secretBytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        val secretB64 = Base64.getUrlEncoder().withoutPadding().encodeToString(secretBytes)
-        val fp = MessageDigest.getInstance("SHA-256").digest(secretBytes)
-            .take(8).joinToString("") { "%02X".format(it) }
-        val safetyCode = fp.chunked(4).joinToString(" ")
-        val expiresAtMs = System.currentTimeMillis() + 5 * 60_000L
-        val expiresUtc = DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(expiresAtMs))
-        val mode = fsm.snapshot().mode.name.lowercase()
+    override fun getConstants(): MutableMap<String, Any> = mutableMapOf(
+        "pairLab" to (app.seyru.mobile.BuildConfig.DEBUG && reactContext.packageName == "app.seyru.mobile.dev.pairlab")
+    )
 
-        database.saveInvite(inviteId, routeId, secretB64, fp, safetyCode, mode, expiresAtMs)
-        val payload = JSONObject().apply {
-            put("v", 1)
-            put("inviteId", inviteId)
-            put("routeId", routeId)
-            put("secret", secretB64)
-            put("fp", fp)
-            put("mode", mode)
-            put("expMs", expiresAtMs)
-        }.toString()
-
-        promise.resolve(
-            Arguments.createMap().apply {
-                putString("inviteId", inviteId)
-                putString("qrPayload", payload)
-                putString("expiresAtUtc", expiresUtc)
-            },
-        )
+    private fun pairingQR(text: String): String {
+        require(text.length in 100..200)
+        val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(text, com.google.zxing.BarcodeFormat.QR_CODE, 600, 600)
+        val bitmap = android.graphics.Bitmap.createBitmap(600, 600, android.graphics.Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(600 * 600) { if (matrix[it % 600, it / 600]) -16777216 else -1 }
+        bitmap.setPixels(pixels,0,600,0,0,600,600)
+        val stream = java.io.ByteArrayOutputStream()
+        bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, stream)
+        bitmap.recycle()
+        return Base64.getEncoder().encodeToString(stream.toByteArray())
     }
 
     @ReactMethod
-    fun cancelInvite(inviteId: String, generation: Double, promise: Promise) {
-        if (!fsm.isVisible(generation.toLong())) {
-            promise.reject("STALE_SESSION", "Session locked or stale")
-            return
-        }
-        database.deleteInvite(inviteId)
-        promise.resolve(null)
-    }
-
-    @ReactMethod
-    fun inspectInvite(qrPayload: String, generation: Double, promise: Promise) {
-        if (!fsm.isVisible(generation.toLong())) {
-            promise.reject("STALE_SESSION", "Session locked or stale")
-            return
-        }
+    fun pairDevice(op: String, payload: String, generation: Double, promise: Promise) {
+        val master = requireUnlockedMasterKey(generation, promise) ?: return
         try {
-            val obj = JSONObject(qrPayload)
-            val inviteId = obj.getString("inviteId")
-            val routeId = obj.getString("routeId")
-            val fp = obj.getString("fp")
-            val expMs = obj.getLong("expMs")
-            if (System.currentTimeMillis() >= expMs) {
-                promise.reject("EXPIRED_INVITE", "Invitation expired")
+            require(payload.length <= 30000)
+            val p = JSONObject(payload)
+            val encoder = Base64.getUrlEncoder().withoutPadding()
+            fun fresh() = encoder.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
+            fun hash(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
+            when (op) {
+                "labOwner" -> {
+                    require(app.seyru.mobile.BuildConfig.DEBUG && reactContext.packageName == "app.seyru.mobile.dev.pairlab")
+                    promise.resolve(fresh())
+                    return
+                }
+                "qr" -> { promise.resolve(pairingQR(p.getString("text"))); return }
+                "scan" -> {
+                    val owner = currentActivity as? LifecycleOwner ?: error("no activity")
+                    handler.post {
+                        if (!fsm.isVisible(generation.toLong())) { promise.reject("STALE_SESSION","Unlock again"); return@post }
+                        cameraGuard.scan(owner, generation.toLong(), fsm.snapshot().mode == ProtectionMode.STANDARD) { promise.resolve(it) }
+                    }
+                    return
+                }
+                "stop" -> { handler.post { if (camera.isInitialized()) cameraGuard.endScan() }; promise.resolve(""); return }
+            }
+            require(SeyruCryptoProvider.isAuditedSignalLinked())
+            val route = p.getString("route")
+            val role = p.getString("role")
+            val mode = p.getString("mode")
+            require(mode == fsm.snapshot().mode.name.lowercase(java.util.Locale.ROOT))
+            require(role in listOf("creator","redeemer") && route.matches(Regex("[0-9a-f]{32}")))
+            val keyText = p.getString("key").ifEmpty { fresh() }
+            val key = Base64.getUrlDecoder().decode(keyText)
+            require(key.size == 32)
+            if (op == "pack") {
+                val b = signalEngine.exportPreKeyBundleJson(master, route, p.getString("write"))
+                val bytes = JSONObject(b).put("role",role).put("mode",mode).toString().toByteArray()
+                val (cipher, iv) = database.sealBytes(key, bytes)
+                val secret = fresh()
+                val result = JSONObject().put("key",keyText).put("secret",secret).put("digest",hash(secret))
+                    .put("sealed",Base64.getEncoder().encodeToString(iv + cipher))
+                key.fill(0)
+                promise.resolve(result.toString())
                 return
             }
-            val mode = obj.optString("mode", "high")
-            val safetyCode = fp.chunked(4).joinToString(" ")
-            database.saveInvite(inviteId, routeId, obj.getString("secret"), fp, safetyCode, mode, expMs)
-            promise.resolve(
-                Arguments.createMap().apply {
-                    putString("inviteId", inviteId)
-                    putString("routeId", routeId)
-                    putString("safetyCode", safetyCode)
-                    putString("peerIdentityFingerprint", fp)
-                    putString("expiresAtUtc", DateTimeFormatter.ISO_INSTANT.format(Instant.ofEpochMilli(expMs)))
-                    putString("agreedMode", mode)
-                },
-            )
-        } catch (ex: Exception) {
-            promise.reject("EXPIRED_INVITE", ex.message ?: "Invalid invitation payload")
+            require(op == "inspect" || op == "finish")
+            val peer = p.getString("peer")
+            val sealed = p.getString("sealed")
+            val mine = p.getString("mine")
+            fun unpack(s: String): JSONObject {
+                val raw = Base64.getDecoder().decode(s)
+                require(raw.size in 29..9000)
+                return JSONObject(String(database.unsealBytes(key, raw.copyOfRange(12,raw.size), raw.copyOfRange(0,12)), Charsets.UTF_8))
+            }
+            val remote = unpack(sealed)
+            val local = unpack(mine)
+            key.fill(0)
+            require(remote.getString("role") == (if (role == "creator") "redeemer" else "creator"))
+            require(local.getString("role") == role && local.getString("routeId") == route)
+            require(local.getString("mode") == mode && remote.getString("mode") == mode)
+            require(peer != route && remote.getString("routeId") == peer && remote.getInt("deviceId") == 1)
+            val identity = remote.getString("identityKeyB64")
+            require(identity != local.getString("identityKeyB64") && Base64.getDecoder().decode(identity).size == 33)
+            val write = remote.getString("writeCapability")
+            require(write.matches(Regex("[A-Za-z0-9_-]{43}")))
+            val ordered = if (role == "creator") "$mine|$sealed" else "$sealed|$mine"
+            val code = hash("seyru-pair-v2|" + p.getString("invite") + "|" + ordered).take(24).uppercase().chunked(4).joinToString(" ")
+            require(System.currentTimeMillis() < p.getLong("until"))
+            if (op == "inspect") { promise.resolve(code); return }
+            val alias = p.getString("alias").trim()
+            require(alias.length in 1..48 && local.getString("writeCapability") == p.getString("write"))
+            require(database.listContacts().none { it.routeId == route || it.peerIdentityFp == hash(identity) })
+            val result = signalEngine.establishPeerSession(master,route,peer,write,remote.toString(),mode,p.getString("read"),p.getString("write"))
+            require(result.second && fsm.isVisible(generation.toLong()))
+            database.upsertContact(route, alias, hash(identity), mode, System.currentTimeMillis())
+            require(database.listContacts().any { it.routeId == route && it.verified })
+            promise.resolve(code)
+        } catch (_: Exception) {
+            promise.reject("PAIR_FAILED","Could not verify this invitation. Check for an existing contact or request a fresh code.")
         }
-    }
-
-    @ReactMethod
-    fun confirmPairing(inviteId: String, localAlias: String, generation: Double, promise: Promise) {
-        if (!fsm.isVisible(generation.toLong())) {
-            promise.reject("STALE_SESSION", "Session locked or stale")
-            return
-        }
-        val inv = database.getInvite(inviteId)
-        if (inv == null) {
-            promise.reject("EXPIRED_INVITE", "Invitation not found or expired")
-            return
-        }
-        val routeId = inv["routeId"] as String
-        val fp = inv["peerFp"] as String
-        val mode = inv["agreedMode"] as String
-        database.upsertContact(routeId, localAlias.trim(), fp, mode, System.currentTimeMillis())
-        database.deleteInvite(inviteId)
-        promise.resolve(
-            Arguments.createMap().apply {
-                putString("routeId", routeId)
-                putString("localAlias", localAlias.trim())
-                putBoolean("verified", true)
-                putBoolean("identityChanged", false)
-                putBoolean("blocked", false)
-                putInt("unreadCount", 0)
-                putString("unreadKind", "none")
-                putString("strictestMode", mode)
-            },
-        )
     }
 
     @ReactMethod
@@ -1086,7 +1074,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         for ((_, list) in volatileMaxMessages) {
             for (i in list.indices) {
                 if (list[i].first.messageHandle == messageHandle) {
-                    val updated = list[i].first.copy(status = "awaiting_ack")
+                    val updated = if (list[i].first.status == "delivered") list[i].first else list[i].first.copy(status = "awaiting_ack")
                     list[i] = updated to list[i].second
                     promise.resolve(messageRowToMap(updated, list[i].second))
                     return
@@ -1098,8 +1086,8 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             promise.reject("UNKNOWN", "Message handle not found")
             return
         }
-        database.updateMessageStatus(messageHandle, "awaiting_ack")
-        val updated = row.copy(status = "awaiting_ack")
+        if (row.status != "delivered") database.updateMessageStatus(messageHandle, "awaiting_ack")
+        val updated = if (row.status == "delivered") row else row.copy(status = "awaiting_ack")
         val label = if (updated.kind == "text") {
             String(database.unsealBytes(key, updated.sealedPayload, updated.payloadIv), Charsets.UTF_8)
         } else {
@@ -1149,7 +1137,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
                 return
             }
             if (dec.kind == "receipt") {
-                val targetId = dec.targetDeliveryId ?: dec.bodyText
+                val targetId = dec.bodyText
                 val entry = deliveryToHandleMap[targetId]
                 if (entry != null) {
                     val (handle, isVol) = entry
@@ -1158,11 +1146,19 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
                             for (i in list.indices) {
                                 if (list[i].first.messageHandle == handle) {
                                     list[i] = list[i].first.copy(status = "delivered") to list[i].second
+                                    res.putMap("message", messageRowToMap(list[i].first, list[i].second))
+                                    deliveryToHandleMap.remove(targetId)
                                 }
                             }
                         }
                     } else {
-                        database.updateMessageStatus(handle, "delivered")
+                        val row = database.getMessage(handle)
+                        if (row != null && row.routeId == routeId && row.direction == "out") {
+                            database.updateMessageStatus(handle, "delivered")
+                            val label = String(database.unsealBytes(key,row.sealedPayload,row.payloadIv),Charsets.UTF_8)
+                            res.putMap("message",messageRowToMap(row.copy(status = "delivered"),label))
+                            deliveryToHandleMap.remove(targetId)
+                        }
                     }
                 }
                 promise.resolve(res)
@@ -1222,7 +1218,9 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         val key = requireUnlockedMasterKey(generation, promise) ?: return
         val capsList = signalEngine.listAllRouteCaps(key)
         val arr = Arguments.createArray()
+        val allowed = database.listContacts().filter { it.verified && !it.identityChanged && !it.blocked }.map { it.routeId }.toSet()
         for (c in capsList) {
+            if (c.routeId !in allowed) continue
             if (c.readCapability.isBlank()) continue
             val isMax = c.mode == "maximum" || fsm.snapshot().mode == ProtectionMode.MAXIMUM
             val liveActive = !isMax || activeLiveRoutes.contains(c.routeId)

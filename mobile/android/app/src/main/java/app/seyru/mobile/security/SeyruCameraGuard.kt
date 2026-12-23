@@ -38,6 +38,46 @@ class SeyruCameraGuard(
 
     private var cameraProvider: ProcessCameraProvider? = null
 
+    @Volatile private var onCode: ((String) -> Unit)? = null
+    @Volatile private var scanOnly = false
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    fun scan(owner: LifecycleOwner, generation: Long, rear: Boolean, callback: (String) -> Unit) {
+        endScan()
+        onCode = callback
+        scanOnly = rear
+        if (rear) start(owner, generation)
+        main.postDelayed({ if (onCode === callback) endScan() }, 30000L)
+    }
+
+    fun endScan(value: String = "") {
+        val cb = onCode
+        onCode = null
+        if (scanOnly) {
+            activeGeneration = -1
+            cameraProvider?.unbindAll()
+            scanOnly = false
+        }
+        cb?.invoke(value)
+    }
+
+    private fun decode(proxy: ImageProxy) {
+        val cb = onCode ?: return
+        val plane = proxy.planes[0]
+        val w = proxy.width
+        val h = proxy.height
+        val y = ByteArray(w*h)
+        val buffer = plane.buffer.duplicate()
+        for (row in 0 until h) {
+            buffer.position(row * plane.rowStride)
+            buffer.get(y, row * w, w)
+        }
+        val source = com.google.zxing.PlanarYUVLuminanceSource(y,w,h,0,0,w,h,false)
+        val bitmap = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(source))
+        val value = com.google.zxing.qrcode.QRCodeReader().decode(bitmap).text
+        if (value.startsWith("SEYRU2.") && value.length <= 200) main.post { if (cb === onCode) endScan(value) }
+    }
+
     fun start(lifecycleOwner: LifecycleOwner, generation: Long) {
         activeGeneration = generation
         val future = ProcessCameraProvider.getInstance(context)
@@ -49,7 +89,7 @@ class SeyruCameraGuard(
                 val provider = future.get()
                 cameraProvider = provider
                 val analysis = ImageAnalysis.Builder()
-                    .setTargetResolution(Size(320, 240))
+                    .setTargetResolution(Size(640, 480))
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
 
@@ -60,7 +100,7 @@ class SeyruCameraGuard(
                 provider.unbindAll()
                 provider.bindToLifecycle(
                     lifecycleOwner,
-                    CameraSelector.DEFAULT_FRONT_CAMERA,
+                    if (scanOnly) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA,
                     analysis,
                 )
             } catch (_: Exception) {
@@ -82,6 +122,9 @@ class SeyruCameraGuard(
             return
         }
         lastAnalyzedMonoMs = now
+        val rear = scanOnly
+        if (onCode != null) runCatching { decode(imageProxy) }
+        if (rear) { imageProxy.close(); return }
         val input = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
         detector.process(input)
             .addOnSuccessListener { faces ->
@@ -96,6 +139,7 @@ class SeyruCameraGuard(
     }
 
     fun stop() {
+        endScan()
         activeGeneration = -1L
         cameraProvider?.unbindAll()
     }

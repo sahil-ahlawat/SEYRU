@@ -130,20 +130,20 @@ class SeyruSignalEngine(private val database: SeyruDatabase) {
         val nowMs = System.currentTimeMillis()
         val idPair = store.identityKeyPair
         val ecPreKey = Curve.generateKeyPair()
-        val pkId = 1 + random.nextInt(100000)
+        val pkId = 1 + random.nextInt(Int.MAX_VALUE - 1)
         val pkRec = PreKeyRecord(pkId, ecPreKey)
         store.storePreKey(pkId, pkRec)
         database.putSealedSignalState(masterKey32, "pk:$pkId", pkRec.serialize())
 
         val ecSigned = Curve.generateKeyPair()
-        val spkId = 1 + random.nextInt(100000)
+        val spkId = 1 + random.nextInt(Int.MAX_VALUE - 1)
         val spkSig = idPair.privateKey.calculateSignature(ecSigned.publicKey.serialize())
         val spkRec = SignedPreKeyRecord(spkId, nowMs, ecSigned, spkSig)
         store.storeSignedPreKey(spkId, spkRec)
         database.putSealedSignalState(masterKey32, "spk:$spkId", spkRec.serialize())
 
         val kemPair = KEMKeyPair.generate(KEMKeyType.KYBER_1024)
-        val kpkId = 1 + random.nextInt(100000)
+        val kpkId = 1 + random.nextInt(Int.MAX_VALUE - 1)
         val kpkSig = idPair.privateKey.calculateSignature(kemPair.publicKey.serialize())
         val kpkRec = KyberPreKeyRecord(kpkId, nowMs, kemPair, kpkSig)
         store.storeKyberPreKey(kpkId, kpkRec)
@@ -164,10 +164,7 @@ class SeyruSignalEngine(private val database: SeyruDatabase) {
     fun exportPreKeyBundleJson(masterKey32: ByteArray, routeId: String, writeCapability: String): String {
         synchronized(lock) {
             val store = ensureStoreLocked(masterKey32)
-            val activeRaw = database.getUnsealedSignalState(masterKey32, "active_prekeys")
-            if (activeRaw == null) {
-                generateAndPersistPreKeysLocked(masterKey32, store)
-            }
+            generateAndPersistPreKeysLocked(masterKey32, store)
             val ids = JSONObject(String(database.getUnsealedSignalState(masterKey32, "active_prekeys")!!, Charsets.UTF_8))
             val pkRec = store.loadPreKey(ids.getInt("preKeyId"))
             val spkRec = store.loadSignedPreKey(ids.getInt("signedPreKeyId"))
@@ -233,6 +230,7 @@ class SeyruSignalEngine(private val database: SeyruDatabase) {
             val remoteAddr = SignalProtocolAddress(localRouteId, 1)
             val existingPeerKey = store.getIdentity(remoteAddr)
             val identityChanged = existingPeerKey != null && existingPeerKey != peerIdentityKey
+            require(!identityChanged)
 
             SessionBuilder(store, remoteAddr).process(bundle)
             database.putSealedSignalState(masterKey32, "peer_id:$localRouteId", peerIdentityKey.serialize())

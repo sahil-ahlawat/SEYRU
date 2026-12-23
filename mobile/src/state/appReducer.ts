@@ -57,6 +57,7 @@ export type AppAction =
   | { type: 'NAVIGATE'; route: AppRoute }
   | { type: 'SET_NETWORK'; network: NetworkConnectivity }
   | { type: 'CONTACTS_LOADED'; contacts: OpaqueContactSummary[] }
+  | { type: 'MESSAGE_UPSERT'; routeId: string; message: OpaqueMessageHandle }
   | { type: 'MESSAGES_LOADED'; messages: OpaqueMessageHandle[] }
   | { type: 'SET_DRAFT'; routeId: string; text: string }
   | { type: 'CALL_UPDATED'; call: OpaqueCallState | null }
@@ -204,6 +205,20 @@ export function appReducer(state: AppState, action: AppAction): AppState {
       }
       return { ...state, contacts: action.contacts };
 
+    case 'MESSAGE_UPSERT': {
+      const {message, routeId} = action;
+      if (state.guard.state !== 'VISIBLE' || message.routeId !== routeId) return state;
+      if (state.route.name !== 'chat' || state.route.routeId !== routeId) {
+        if (message.direction !== 'in') return state;
+        return {...state,contacts:state.contacts.map(c => c.routeId === routeId ?
+          {...c,unreadKind:'text' as const,unreadCount:c.unreadCount+1} : c)};
+      }
+      const messages = state.activeMessages.slice();
+      const index = messages.findIndex(m => m.messageHandle === message.messageHandle);
+      if (index < 0) messages.push(message);
+      else if (messages[index]?.status !== 'delivered') messages[index] = message;
+      return {...state,activeMessages:messages};
+    }
     case 'MESSAGES_LOADED':
       if (state.guard.state !== 'VISIBLE') {
         return state;

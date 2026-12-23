@@ -113,13 +113,13 @@ public final class SeyruSignalEngine {
         let idPair = try store.identityKeyPair(context: nullContext)
 
         let pkPriv = PrivateKey.generate()
-        let pkId = UInt32.random(in: 1...100000)
+        let pkId = UInt32.random(in: 1...2147483646)
         let pkRec = try PreKeyRecord(id: pkId, publicKey: pkPriv.publicKey, privateKey: pkPriv)
         try store.storePreKey(pkRec, id: pkId, context: nullContext)
         try database.putSealedSignalState(masterKey: masterKey, stateKey: "pk:\(pkId)", plaintext: Data(pkRec.serialize()))
 
         let spkPriv = PrivateKey.generate()
-        let spkId = UInt32.random(in: 1...100000)
+        let spkId = UInt32.random(in: 1...2147483646)
         let spkSig = idPair.privateKey.generateSignature(message: spkPriv.publicKey.serialize())
         let spkRec = try SignedPreKeyRecord(
             id: spkId,
@@ -131,7 +131,7 @@ public final class SeyruSignalEngine {
         try database.putSealedSignalState(masterKey: masterKey, stateKey: "spk:\(spkId)", plaintext: Data(spkRec.serialize()))
 
         let kemPair = KEMKeyPair.generate()
-        let kpkId = UInt32.random(in: 1...100000)
+        let kpkId = UInt32.random(in: 1...2147483646)
         let kpkSig = idPair.privateKey.generateSignature(message: kemPair.publicKey.serialize())
         let kpkRec = try KyberPreKeyRecord(id: kpkId, timestamp: nowMs, keyPair: kemPair, signature: kpkSig)
         try store.storeKyberPreKey(kpkRec, id: kpkId, context: nullContext)
@@ -154,9 +154,7 @@ public final class SeyruSignalEngine {
         defer { lock.unlock() }
 
         let store = try ensureStoreLocked(masterKey: masterKey)
-        if try database.getUnsealedSignalState(masterKey: masterKey, stateKey: "active_prekeys") == nil {
-            try generateAndPersistPreKeysLocked(masterKey: masterKey, store: store)
-        }
+        try generateAndPersistPreKeysLocked(masterKey: masterKey, store: store)
         guard let activeData = try database.getUnsealedSignalState(masterKey: masterKey, stateKey: "active_prekeys"),
               let ids = try JSONSerialization.jsonObject(with: activeData) as? [String: Any],
               let pkId = (ids["preKeyId"] as? NSNumber)?.uint32Value,
@@ -240,6 +238,7 @@ public final class SeyruSignalEngine {
         let remoteAddr = try ProtocolAddress(name: localRouteId, deviceId: 1)
         let existingPeer = try store.identity(for: remoteAddr, context: nullContext)
         let identityChanged = existingPeer != nil && existingPeer != peerIdentity
+        guard !identityChanged else { throw URLError(.cannotDecodeContentData) }
 
         try processPreKeyBundle(
             bundle,

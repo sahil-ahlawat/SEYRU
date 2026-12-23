@@ -1,3 +1,4 @@
+import CoreImage
 import UniformTypeIdentifiers
 import ImageIO
 import AVFoundation
@@ -589,128 +590,86 @@ public final class SeyruSecurityModule: RCTEventEmitter {
     }
 
     @objc
-    public func createInvite(
-        _ generation: Double,
-        resolver resolve: @escaping RCTPromiseResolveBlock,
-        rejecter reject: @escaping RCTPromiseRejectBlock
-    ) {
-        guard fsm.isVisible(expectedGeneration: UInt64(max(0, generation))) else {
-            reject("STALE_SESSION", "Session locked or stale", nil)
-            return
-        }
-        let inviteId = UUID().uuidString
-        let routeId = UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        var secretBytes = Data(count: 32)
-        _ = secretBytes.withUnsafeMutableBytes { ptr in
-            SecRandomCopyBytes(kSecRandomDefault, 32, ptr.baseAddress!)
-        }
-        let secret = secretBytes.base64EncodedString()
-        let digest = SHA256.hash(data: secretBytes)
-        let fp = digest.prefix(8).map { String(format: "%02X", $0) }.joined()
-        let safetyCode = stride(from: 0, to: fp.count, by: 4).map { idx -> String in
-            let start = fp.index(fp.startIndex, offsetBy: idx)
-            let end = fp.index(start, offsetBy: min(4, fp.count - idx))
-            return String(fp[start..<end])
-        }.joined(separator: " ")
-
-        let expMs = Int64(Date().timeIntervalSince1970 * 1000) + 5 * 60_000
-        let mode = fsm.snapshot().mode.rawValue
-        database?.saveInvite(inviteId: inviteId, routeId: routeId, secret: secret, fp: fp, safetyCode: safetyCode, mode: mode, expMs: expMs)
-        let payloadObj: [String: Any] = ["v": 1, "inviteId": inviteId, "routeId": routeId, "secret": secret, "fp": fp, "mode": mode, "expMs": expMs]
-        let payloadData = (try? JSONSerialization.data(withJSONObject: payloadObj)) ?? Data()
-        let payloadStr = String(data: payloadData, encoding: .utf8) ?? "{}"
-        let iso = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: TimeInterval(expMs) / 1000.0))
-        resolve(["inviteId": inviteId, "qrPayload": payloadStr, "expiresAtUtc": iso])
-    }
-
-    @objc
-    public func cancelInvite(
-        _ inviteId: String,
-        generation: Double,
-        resolver resolve: @escaping RCTPromiseResolveBlock,
-        rejecter reject: @escaping RCTPromiseRejectBlock
-    ) {
-        guard fsm.isVisible(expectedGeneration: UInt64(max(0, generation))) else {
-            reject("STALE_SESSION", "Session locked or stale", nil)
-            return
-        }
-        database?.deleteInvite(inviteId: inviteId)
-        resolve(nil)
-    }
-
-    @objc
-    public func inspectInvite(
-        _ qrPayload: String,
-        generation: Double,
-        resolver resolve: @escaping RCTPromiseResolveBlock,
-        rejecter reject: @escaping RCTPromiseRejectBlock
-    ) {
-        guard fsm.isVisible(expectedGeneration: UInt64(max(0, generation))) else {
-            reject("STALE_SESSION", "Session locked or stale", nil)
-            return
-        }
-        guard let data = qrPayload.data(using: .utf8),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-              let inviteId = obj["inviteId"] as? String,
-              let routeId = obj["routeId"] as? String,
-              let fp = obj["fp"] as? String,
-              let secret = obj["secret"] as? String,
-              let expMs = obj["expMs"] as? Int64 else {
-            reject("EXPIRED_INVITE", "Invalid invitation payload", nil)
-            return
-        }
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        guard nowMs < expMs else {
-            reject("EXPIRED_INVITE", "Invitation expired", nil)
-            return
-        }
-        let mode = (obj["mode"] as? String) ?? "high"
-        let safetyCode = stride(from: 0, to: fp.count, by: 4).map { idx -> String in
-            let start = fp.index(fp.startIndex, offsetBy: idx)
-            let end = fp.index(start, offsetBy: min(4, fp.count - idx))
-            return String(fp[start..<end])
-        }.joined(separator: " ")
-        database?.saveInvite(inviteId: inviteId, routeId: routeId, secret: secret, fp: fp, safetyCode: safetyCode, mode: mode, expMs: expMs)
-        let iso = ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: TimeInterval(expMs) / 1000.0))
-        resolve([
-            "inviteId": inviteId,
-            "routeId": routeId,
-            "safetyCode": safetyCode,
-            "peerIdentityFingerprint": fp,
-            "expiresAtUtc": iso,
-            "agreedMode": mode,
-        ])
-    }
-
-    @objc
-    public func confirmPairing(
-        _ inviteId: String,
-        localAlias: String,
-        generation: Double,
-        resolver resolve: @escaping RCTPromiseResolveBlock,
-        rejecter reject: @escaping RCTPromiseRejectBlock
-    ) {
-        guard fsm.isVisible(expectedGeneration: UInt64(max(0, generation))) else {
-            reject("STALE_SESSION", "Session locked or stale", nil)
-            return
-        }
-        guard let inv = database?.takeInvite(inviteId: inviteId) else {
-            reject("EXPIRED_INVITE", "Invitation not found or expired", nil)
-            return
-        }
-        let trimmed = localAlias.trimmingCharacters(in: .whitespacesAndNewlines)
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        database?.upsertContact(routeId: inv.routeId, alias: trimmed, fp: inv.fp, mode: inv.mode, nowMs: nowMs)
-        resolve([
-            "routeId": inv.routeId,
-            "localAlias": trimmed,
-            "verified": true,
-            "identityChanged": false,
-            "blocked": false,
-            "unreadCount": 0,
-            "unreadKind": "none",
-            "strictestMode": inv.mode,
-        ])
+    public func pairDevice(_ op: String, payload: String, generation: Double, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        guard let master = requireUnlockedKey(generation: generation, reject: reject) else { return }
+        do {
+            guard let db = database, let engine = signalEngine, payload.utf8.count <= 30000,
+                  let p = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String:Any] else { throw invalid }
+            let gen = UInt64(max(0,generation))
+            let current = fsm.snapshot().mode
+            if op == "stop" { cameraGuard.endScan(); resolve(""); return }
+            if op == "scan" {
+                cameraGuard.scan(generation:gen, rear:current == .standard) { resolve($0) }
+                return
+            }
+            if op == "qr" {
+                guard let text = p["text"] as? String, (100...200).contains(text.count),
+                      let filter = CIFilter(name:"CIQRCodeGenerator") else { throw invalid }
+                filter.setValue(Data(text.utf8), forKey:"inputMessage")
+                guard let output = filter.outputImage?.transformed(by:CGAffineTransform(scaleX:10,y:10)),
+                      let cg = CIContext().createCGImage(output, from:output.extent),
+                      let png = UIImage(cgImage:cg).pngData() else { throw invalid }
+                resolve(png.base64EncodedString())
+                return
+            }
+            func fresh() -> String {
+                SymmetricKey(size:.bits256).withUnsafeBytes { Data($0) }.base64EncodedString()
+                    .replacingOccurrences(of:"+",with:"-").replacingOccurrences(of:"/",with:"_").replacingOccurrences(of:"=",with:"")
+            }
+            func hash(_ s: String) -> String {
+                SHA256.hash(data:Data(s.utf8)).map { String(format:"%02x",$0) }.joined()
+            }
+            guard let role = p["role"] as? String, ["creator","redeemer"].contains(role),
+                  let mode = p["mode"] as? String, mode == current.rawValue,
+                  let route = p["route"] as? String, route.range(of:"^[a-f0-9]{32}$",options:.regularExpression) != nil,
+                  let raw = p["key"] as? String else { throw invalid }
+            let kt = raw.isEmpty ? fresh() : raw
+            guard let key = Data(base64Encoded:kt.replacingOccurrences(of:"-",with:"+").replacingOccurrences(of:"_",with:"/")+"="), key.count == 32 else { throw invalid }
+            if op == "pack" {
+                guard let write = p["write"] as? String else { throw invalid }
+                let json = try engine.exportPreKeyBundleJson(masterKey:master,routeId:route,writeCapability:write)
+                guard var obj = try JSONSerialization.jsonObject(with:Data(json.utf8)) as? [String:Any] else { throw invalid }
+                obj["role"] = role
+                obj["mode"] = mode
+                let sealed = try db.seal(masterKey:key,plaintext:JSONSerialization.data(withJSONObject:obj))
+                let secret = fresh()
+                let out = ["secret":secret,"digest":hash(secret),"key":kt,"sealed":sealed.base64EncodedString()]
+                resolve(String(decoding:try JSONSerialization.data(withJSONObject:out),as:UTF8.self))
+                return
+            }
+            func openBundle(_ text:String) throws -> [String:Any] {
+                guard let bytes = Data(base64Encoded:text), (29...9000).contains(bytes.count),
+                      let obj = try JSONSerialization.jsonObject(with:db.unseal(masterKey:key,combined:bytes)) as? [String:Any] else { throw self.invalid }
+                return obj
+            }
+            guard let mine = p["mine"] as? String, let sealed = p["sealed"] as? String,
+                  let invite = p["invite"] as? String, let peer = p["peer"] as? String, peer != route,
+                  let until = p["until"] as? Double, until > wallTime else { throw invalid }
+            let local = try openBundle(mine)
+            let remote = try openBundle(sealed)
+            let creator = role == "creator"
+            guard local["role"] as? String == role, local["routeId"] as? String == route,
+                  remote["role"] as? String == (creator ? "redeemer" : "creator"),
+                  remote["mode"] as? String == mode, local["mode"] as? String == mode,
+                  remote["routeId"] as? String == peer, remote["deviceId"] as? Int == 1,
+                  let identity = remote["identityKeyB64"] as? String, Data(base64Encoded:identity)?.count == 33,
+                  identity != local["identityKeyB64"] as? String, let write = remote["writeCapability"] as? String,
+                  write.range(of:"^[A-Za-z0-9_-]{43}$",options:.regularExpression) != nil else { throw invalid }
+            let ordered = creator ? mine+"|"+sealed : sealed+"|"+mine
+            let digits = Array(hash("seyru-pair-v2|"+invite+"|"+ordered).prefix(24).uppercased())
+            let code = stride(from:0,to:24,by:4).map { String(digits[$0..<($0+4)]) }.joined(separator:" ")
+            if op == "inspect" { resolve(code); return }
+            guard op == "finish", let alias = (p["alias"] as? String)?.trimmingCharacters(in:.whitespacesAndNewlines),
+                  (1...48).contains(alias.count), let read = p["read"] as? String, let own = p["write"] as? String,
+                  local["writeCapability"] as? String == own,
+                  !db.listContacts().contains(where:{ $0.routeId == route || $0.peerIdentityFp == hash(identity) }) else { throw invalid }
+            let bundle = String(decoding:try JSONSerialization.data(withJSONObject:remote),as:UTF8.self)
+            let result = try engine.establishPeerSession(masterKey:master,localRouteId:route,peerWriteRouteId:peer,peerWriteCapability:write,bundleJson:bundle,mode:mode,readCapability:read,localWriteCapability:own)
+            guard result.verified, fsm.isVisible(expectedGeneration:gen) else { throw invalid }
+            db.upsertContact(routeId:route,alias:alias,fp:hash(identity),mode:mode,nowMs:Int64(wallTime))
+            guard db.listContacts().contains(where:{ $0.routeId == route && $0.verified }) else { throw invalid }
+            resolve(code)
+        } catch { reject("PAIR_FAILED","Could not verify this invitation. Check for an existing contact or request a fresh code.",nil) }
     }
 
     @objc
@@ -1039,7 +998,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                     routeId: old.routeId,
                     direction: old.direction,
                     kind: old.kind,
-                    status: "awaiting_ack",
+                    status: old.status == "delivered" ? "delivered" : "awaiting_ack",
                     sealedPayload: old.sealedPayload,
                     viewOnceSeconds: old.viewOnceSeconds,
                     consumed: old.consumed,
@@ -1057,13 +1016,13 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             reject("UNKNOWN", "Message handle not found", nil)
             return
         }
-        database?.updateMessageStatus(messageHandle: messageHandle, newStatus: "awaiting_ack")
+        if row.status != "delivered" { database?.updateMessageStatus(messageHandle: messageHandle, newStatus: "awaiting_ack") }
         let updated = MessageRow(
             messageHandle: row.messageHandle,
             routeId: row.routeId,
             direction: row.direction,
             kind: row.kind,
-            status: "awaiting_ack",
+            status: row.status == "delivered" ? "delivered" : "awaiting_ack",
             sealedPayload: row.sealedPayload,
             viewOnceSeconds: row.viewOnceSeconds,
             consumed: row.consumed,
@@ -1116,7 +1075,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                 return
             }
             if dec.kind == "receipt" {
-                let targetId = dec.targetDeliveryId ?? dec.bodyText
+                let targetId = dec.bodyText
                 if let (handle, isVol) = deliveryToHandleMap[targetId] {
                     if isVol {
                         if var list = volatileMaxMessages[routeId],
@@ -1136,9 +1095,18 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                             )
                             list[idx] = (updated, list[idx].1)
                             volatileMaxMessages[routeId] = list
+                            deliveryToHandleMap.removeValue(forKey:targetId)
+                            resolve(["handled":true,"message":messageRowToDict(updated,ephemeralLabel:list[idx].1)])
+                            return
                         }
-                    } else {
+                    } else if let row = database?.getMessage(messageHandle:handle), row.routeId == routeId, row.direction == "out" {
                         database?.updateMessageStatus(messageHandle: handle, newStatus: "delivered")
+                        deliveryToHandleMap.removeValue(forKey:targetId)
+                        if let updated = database?.getMessage(messageHandle:handle) {
+                            let pt = try? database?.unseal(masterKey:key,combined:row.sealedPayload)
+                            resolve(["handled":true,"message":messageRowToDict(updated,ephemeralLabel:pt.flatMap { String(data:$0,encoding:.utf8) })])
+                            return
+                        }
                     }
                 }
                 resolve(["handled": true])
@@ -1208,7 +1176,8 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         }
         let allCaps = engine.listAllRouteCaps(masterKey: key)
         var subs: [[String: Any]] = []
-        for c in allCaps {
+        let allowed = Set((database?.listContacts() ?? []).filter { $0.verified && !$0.blocked && !$0.identityChanged }.map { $0.routeId })
+        for c in allCaps where allowed.contains(c.routeId) {
             if c.readCapability.isEmpty { continue }
             let isMax = c.mode == "maximum" || fsm.snapshot().mode == .maximum
             let liveActive = !isMax || activeLiveRoutes.contains(c.routeId)

@@ -15,16 +15,48 @@ public final class SeyruCameraGuard: NSObject, AVCaptureVideoDataOutputSampleBuf
         super.init()
     }
 
-    public func start(generation: UInt64) {
+    private var reader: ((String)->Void)?
+    private var scanID = UUID()
+    private var scanningRear = false
+
+    public func scan(generation: UInt64, rear: Bool, completion: @escaping (String)->Void) {
         queue.async {
+            guard self.reader == nil, self.fsm.isVisible(expectedGeneration:generation) else { completion(""); return }
+            let id = UUID()
+            self.scanID = id
+            self.reader = completion
+            self.scanningRear = rear
+            if rear { self.start(generation:generation,rear:true) }
+            self.queue.asyncAfter(deadline:.now()+30) {
+                if self.scanID == id { self.finishScan("") }
+            }
+        }
+    }
+
+    private func finishScan(_ text:String) {
+        let callback = reader
+        reader = nil
+        if scanningRear {
+            scanningRear = false
+            activeGeneration = 0
+            session.stopRunning()
+        }
+        callback?(text)
+    }
+
+    public func endScan() { queue.async { self.finishScan("") } }
+
+    public func start(generation: UInt64, rear: Bool = false) {
+        queue.async {
+            guard !rear || self.scanningRear else { return }
             self.activeGeneration = generation
-            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front),
+            guard let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: rear ? .back : .front),
                   let input = try? AVCaptureDeviceInput(device: device) else {
                 self.fsm.onBiometricFailure(callbackGeneration: generation, reason: .cameraError)
                 return
             }
             self.session.beginConfiguration()
-            self.session.sessionPreset = .low
+            if self.session.canSetSessionPreset(.vga640x480) { self.session.sessionPreset = .vga640x480 }
             self.session.inputs.forEach { self.session.removeInput($0) }
             self.session.outputs.forEach { self.session.removeOutput($0) }
             if self.session.canAddInput(input) {
@@ -43,6 +75,7 @@ public final class SeyruCameraGuard: NSObject, AVCaptureVideoDataOutputSampleBuf
 
     public func stop() {
         queue.async {
+            self.finishScan("")
             self.activeGeneration = 0
             if self.session.isRunning {
                 self.session.stopRunning()
@@ -60,6 +93,16 @@ public final class SeyruCameraGuard: NSObject, AVCaptureVideoDataOutputSampleBuf
         lastAnalyzedMono = now
         let gen = activeGeneration
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        guard gen != 0 else { return }
+        if reader != nil, fsm.isVisible(expectedGeneration:gen) {
+            let qr = VNDetectBarcodesRequest()
+            qr.symbologies = [.qr]
+            try? VNImageRequestHandler(cvPixelBuffer:pixelBuffer,orientation:.up).perform([qr])
+            if let value = qr.results?.first?.payloadStringValue, value.hasPrefix("SEYRU2."), value.utf8.count <= 200 {
+                finishScan(value)
+            }
+            if scanningRear || activeGeneration == 0 { return }
+        } else if scanningRear { return }
         let request = VNDetectFaceRectanglesRequest { [weak self] req, err in
             guard let self = self else { return }
             if err != nil {

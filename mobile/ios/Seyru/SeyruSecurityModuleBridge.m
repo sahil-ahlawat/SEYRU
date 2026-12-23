@@ -40,26 +40,7 @@ RCT_EXTERN_METHOD(listContacts:(double)generation
                   resolver:(RCTPromiseResolveBlock)resolve
                   rejecter:(RCTPromiseRejectBlock)reject)
 
-RCT_EXTERN_METHOD(createInvite:(double)generation
-                  resolver:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
-
-RCT_EXTERN_METHOD(cancelInvite:(NSString *)inviteId
-                  generation:(double)generation
-                  resolver:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
-
-RCT_EXTERN_METHOD(inspectInvite:(NSString *)qrPayload
-                  generation:(double)generation
-                  resolver:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
-
-RCT_EXTERN_METHOD(confirmPairing:(NSString *)inviteId
-                  localAlias:(NSString *)localAlias
-                  generation:(double)generation
-                  resolver:(RCTPromiseResolveBlock)resolve
-                  rejecter:(RCTPromiseRejectBlock)reject)
-
+RCT_EXTERN_METHOD(pairDevice:(NSString *)op payload:(NSString *)payload generation:(double)generation resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(renameContact:(NSString *)routeId
                   localAlias:(NSString *)localAlias
                   generation:(double)generation

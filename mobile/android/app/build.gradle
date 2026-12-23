@@ -40,7 +40,7 @@ android {
 
     buildTypes {
         debug {
-            applicationIdSuffix ".dev"
+            applicationIdSuffix (project.hasProperty("pairLab") ? ".dev.pairlab" : ".dev")
             signingConfig signingConfigs.debug
             buildConfigField "boolean", "ALLOW_SYNTHETIC_FIXTURES", "false"
             buildConfigField "boolean", "USE_DEV_SUPPORT", (!embedDebugBundle).toString()
@@ -78,6 +78,7 @@ dependencies {
     implementation("com.facebook.react:hermes-android")
 
     // OS biometrics, splash, camera, and on-device ML Kit face detection
+    implementation("com.google.zxing:core:3.5.3")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("androidx.camera:camera-core:1.4.2")
@@ -89,5 +90,7 @@ dependencies {
     // Audited Signal protocol implementation (AGPL-3.0; see docs/adr/ADR-0002-cryptographic-protocol.md)
     implementation("org.signal:libsignal-android:0.58.2")
 
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
     testImplementation("junit:junit:4.13.2")
 }

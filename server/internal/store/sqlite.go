@@ -1599,3 +1599,36 @@ func minInt(a, b int) int {
 	}
 	return b
 }
+
+// InspectInvite is read-only. Polling must never count as human consent.
+func (s *SQLiteStore) InspectInvite(ctx context.Context, id, route string, now time.Time) (Invitation, error) {
+	var inv Invitation
+	err := s.reader().QueryRowContext(ctx, `
+		SELECT invite_id, creator_route_id, COALESCE(redeemer_route_id,''), COALESCE(redeemer_bundle_enc,''),
+		       creator_confirmed, redeemer_confirmed, status, expires_at_utc
+		FROM invitations WHERE invite_id=? AND (creator_route_id=? OR redeemer_route_id=?)`, id, route, route).
+		Scan(&inv.InviteID, &inv.CreatorRouteID, &inv.RedeemerRouteID, &inv.RedeemerBundleEnc,
+			&inv.CreatorConfirmed, &inv.RedeemerConfirmed, &inv.Status, &inv.ExpiresAtUTC)
+	if err != nil {
+		return Invitation{}, err
+	}
+	exp, err := time.Parse(time.RFC3339Nano, inv.ExpiresAtUTC)
+	if err != nil || !now.Before(exp) {
+		return Invitation{}, ErrGone
+	}
+	return inv, nil
+}
+
+func (s *SQLiteStore) CancelInvite(ctx context.Context, id, route string) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	r, err := s.db.ExecContext(ctx, `DELETE FROM invitations WHERE invite_id=?
+		AND status IN ('pending','redeemed') AND (creator_route_id=? OR redeemer_route_id=?)`, id, route, route)
+	if err != nil {
+		return err
+	}
+	if n, err := r.RowsAffected(); err != nil || n != 1 {
+		return ErrInvalidTransition
+	}
+	return nil
+}

@@ -5,7 +5,6 @@ import type {
   OpaqueCallState,
   OpaqueContactSummary,
   OpaqueMessageHandle,
-  PairingVerificationInfo,
   ProtectionMode,
 } from './types';
 
@@ -24,10 +23,8 @@ export interface SeyruNativeModuleSpec {
   eraseIdentity(onlineRevocationTimeoutMs: number): Promise<{ erased: boolean; pendingRevocations: number }>;
 
   listContacts(generation: number): Promise<OpaqueContactSummary[]>;
-  createInvite(generation: number): Promise<{ inviteId: string; qrPayload: string; expiresAtUtc: string }>;
-  cancelInvite(inviteId: string, generation: number): Promise<void>;
-  inspectInvite(qrPayload: string, generation: number): Promise<PairingVerificationInfo>;
-  confirmPairing(inviteId: string, localAlias: string, generation: number): Promise<OpaqueContactSummary>;
+  readonly pairLab?: boolean;
+  pairDevice(op: string, payload: string, generation: number): Promise<string>;
   renameContact(routeId: string, localAlias: string, generation: number): Promise<void>;
   blockContact(routeId: string, generation: number): Promise<void>;
   unblockContact(routeId: string, generation: number): Promise<void>;
@@ -241,30 +238,11 @@ export class SeyruSecurityBridge {
     return this.requireModule().listContacts(generation);
   }
 
-  async createInvite(
-    generation: number,
-  ): Promise<{ inviteId: string; qrPayload: string; expiresAtUtc: string }> {
-    this.assertValidGeneration(generation);
-    return this.requireModule().createInvite(generation);
-  }
+  get pairLab() { return this.module?.pairLab === true; }
 
-  async cancelInvite(inviteId: string, generation: number): Promise<void> {
+  async pairDevice(op: string, payload: string, generation: number) {
     this.assertValidGeneration(generation);
-    return this.requireModule().cancelInvite(inviteId, generation);
-  }
-
-  async inspectInvite(qrPayload: string, generation: number): Promise<PairingVerificationInfo> {
-    this.assertValidGeneration(generation);
-    return this.requireModule().inspectInvite(qrPayload, generation);
-  }
-
-  async confirmPairing(
-    inviteId: string,
-    localAlias: string,
-    generation: number,
-  ): Promise<OpaqueContactSummary> {
-    this.assertValidGeneration(generation);
-    return this.requireModule().confirmPairing(inviteId, localAlias, generation);
+    return this.requireModule().pairDevice(op, payload, generation);
   }
 
   async renameContact(routeId: string, localAlias: string, generation: number): Promise<void> {

@@ -1,12 +1,13 @@
 import { LiveMedia, type Item } from './liveMedia';
 import { PRODUCTION_API_HOST } from './endpointPolicy';
-import { SeyruGatewayClient } from './gatewayClient';
+import { SeyruGatewayClient, type RouteBootstrapResponse } from './gatewayClient';
 import { SeyruMuxClient, type MuxDeliveredEnvelope, type MuxSocketLike } from './muxClient';
 import { seyruBridge, type SeyruSecurityBridge } from '../native/SeyruSecurityBridge';
 import type { OpaqueMessageHandle, ProtectionMode } from '../native/types';
 import type { NetworkConnectivity } from '../state/appReducer';
 
 export interface SyncCoordinatorCallbacks {
+  issueVerifiedRoute?: (mode: ProtectionMode, generation: number) => Promise<RouteBootstrapResponse>;
   onConnectivityChanged?: (state: NetworkConnectivity) => void;
   onMessageUpdated?: (routeId: string, message: OpaqueMessageHandle) => void;
   onAttachment?: (route: string, unread: boolean) => void;
@@ -95,6 +96,10 @@ export class SeyruSyncCoordinator {
     allowLocalTest = false,
     socketFactory?: (url: string) => MuxSocketLike,
   ) {
+    if (bridge.pairLab === true) {
+      baseUrl = 'http://127.0.0.1:8787';
+      allowLocalTest = true;
+    }
     this.gateway = new SeyruGatewayClient(baseUrl, allowLocalTest);
     this.mux = new SeyruMuxClient(
       this.gateway.getMuxSocketUrl(),
@@ -119,6 +124,15 @@ export class SeyruSyncCoordinator {
       this.routeReadCaps.set(s.routeId, s.readCapability);
     }
     this.mux.connect(subs);
+  }
+
+  async issuePairRoute(mode: ProtectionMode, generation: number) {
+    if (this.bridge.pairLab === true) {
+      const owner = await this.bridge.pairDevice('labOwner', '{}', generation);
+      return this.gateway.createRoute(owner, mode);
+    }
+    if (!this.callbacks.issueVerifiedRoute) throw Error('Device verification is not configured for this build yet.');
+    return this.callbacks.issueVerifiedRoute(mode, generation);
   }
 
   async refreshSubscriptions(generation: number): Promise<void> {

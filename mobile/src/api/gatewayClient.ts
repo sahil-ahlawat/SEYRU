@@ -112,6 +112,18 @@ export class SeyruGatewayClient {
     });
   }
 
+  checkInvite(read: string, invite: string, routeId: string): Promise<InviteConfirmResponse> {
+    return this.requestJson<InviteConfirmResponse>(`/v1/invites/${invite}/status`, {
+      method: 'POST', bearer: read, body: {routeId},
+    });
+  }
+
+  cancelInvite(read: string, invite: string, routeId: string): Promise<{cancelled:boolean}> {
+    return this.requestJson<{cancelled:boolean}>(`/v1/invites/${invite}/cancel`, {
+      method: 'POST', bearer: read, body: {routeId},
+    });
+  }
+
   async confirmInvite(
     readCapability: string,
     inviteId: string,

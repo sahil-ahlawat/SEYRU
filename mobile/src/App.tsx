@@ -9,7 +9,6 @@ import {
 import type {
   NativeErrorPayload,
   OpaqueContactSummary,
-  PairingVerificationInfo,
 } from './native/types';
 import { appReducer, initialAppState } from './state/appReducer';
 import { OnboardingScreen } from './screens/OnboardingScreen';
@@ -47,17 +46,12 @@ function toErrorPayload(err: unknown): NativeErrorPayload {
 
 export function App(): React.JSX.Element {
   const [state, dispatch] = useReducer(appReducer, initialAppState);
-  const [activeInvite, setActiveInvite] = useState<{
-    inviteId: string;
-    qrPayload: string;
-    expiresAtUtc: string;
-  } | null>(null);
-  const [pendingVerify, setPendingVerify] = useState<PairingVerificationInfo | null>(null);
   const [offers, setOffers] = useState<Set<string>>(() => new Set());
   const syncRef = useRef<SeyruSyncCoordinator | null>(null);
 
   if (!syncRef.current) {
     syncRef.current = new SeyruSyncCoordinator(seyruBridge, {
+      onMessageUpdated: (routeId, message) => dispatch({type:'MESSAGE_UPSERT',routeId,message}),
       onAttachment: (route, unread) => setOffers(old => {
         const next = new Set(old);
         if (unread) next.add(route);
@@ -553,52 +547,18 @@ export function App(): React.JSX.Element {
     }
 
     if (r.name === 'pairing') {
-      return (
-        <PairingScreen
-          cameraAvailable={state.capabilities.frontCameraAvailable}
-          activeInvite={activeInvite}
-          pendingVerification={pendingVerify}
-          error={state.errorBanner}
-          onGenerateInvite={() => {
-            void seyruBridge
-              .createInvite(state.guard.sessionGeneration)
-              .then((invite) => setActiveInvite(invite))
-              .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
-          }}
-          onCancelInvite={() => {
-            if (!activeInvite) {
-              return;
-            }
-            void seyruBridge
-              .cancelInvite(activeInvite.inviteId, state.guard.sessionGeneration)
-              .then(() => setActiveInvite(null))
-              .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
-          }}
-          onInspectPayload={(payload) => {
-            void seyruBridge
-              .inspectInvite(payload, state.guard.sessionGeneration)
-              .then((info) => setPendingVerify(info))
-              .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
-          }}
-          onConfirmPairing={(inviteId, alias) => {
-            void seyruBridge
-              .confirmPairing(inviteId, alias, state.guard.sessionGeneration)
-              .then(async () => {
-                setPendingVerify(null);
-                setActiveInvite(null);
-                await refreshContacts(state.guard.sessionGeneration);
-                dispatch({ type: 'NAVIGATE', route: { name: 'inbox' } });
-              })
-              .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
-          }}
-          onRejectPairing={() => setPendingVerify(null)}
-          onBack={() => dispatch({ type: 'NAVIGATE', route: { name: 'inbox' } })}
-          onLockNow={() => {
-            void lockNow('user_lock');
-          }}
-          onDismissError={() => dispatch({ type: 'SET_ERROR', error: null })}
-        />
-      );
+      const generation = state.guard.sessionGeneration;
+      return <PairingScreen key={generation} coordinator={syncRef.current!}
+        generation={generation} mode={state.guard.mode}
+        onDone={async () => {
+          await refreshContacts(generation);
+          await syncRef.current?.refreshSubscriptions(generation);
+          if (guardRef.current.sessionGeneration === generation && guardRef.current.state === 'VISIBLE') {
+            dispatch({ type: 'NAVIGATE', route: { name: 'inbox' } });
+          }
+        }}
+        onBack={() => dispatch({ type: 'NAVIGATE', route: { name: 'inbox' } })}
+        onLockNow={() => { void lockNow('user_lock'); }} />;
     }
 
     if (r.name === 'chat') {
@@ -644,32 +604,13 @@ export function App(): React.JSX.Element {
             if (!trimmed) {
               return;
             }
-            const sendPromise = syncRef.current
-              ? syncRef.current
-                  .sendEncryptedText(
-                    r.routeId,
-                    trimmed,
-                    state.guard.mode,
-                    state.guard.sessionGeneration,
-                  )
-                  .catch((err) => {
-                    if (state.guard.mode === 'maximum') {
-                      throw err;
-                    }
-                    return seyruBridge.sendEncryptedText(
-                      r.routeId,
-                      trimmed,
-                      state.guard.sessionGeneration,
-                    );
-                  })
-              : seyruBridge.sendEncryptedText(r.routeId, trimmed, state.guard.sessionGeneration);
+            const sendPromise = syncRef.current!.sendEncryptedText(
+              r.routeId, trimmed, state.guard.mode, state.guard.sessionGeneration,
+            );
             void sendPromise
               .then((msg) => {
                 dispatch({ type: 'SET_DRAFT', routeId: r.routeId, text: '' });
-                dispatch({
-                  type: 'MESSAGES_LOADED',
-                  messages: [...state.activeMessages, msg],
-                });
+                dispatch({type:'MESSAGE_UPSERT',routeId:r.routeId,message:msg});
               })
               .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
           }}

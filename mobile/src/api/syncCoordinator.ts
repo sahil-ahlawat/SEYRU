@@ -126,6 +126,10 @@ export class SeyruSyncCoordinator {
     this.mux.connect(subs);
   }
 
+  get canPair(): boolean {
+    return this.bridge.pairLab === true || !!this.callbacks.issueVerifiedRoute;
+  }
+
   async issuePairRoute(mode: ProtectionMode, generation: number) {
     if (this.bridge.pairLab === true) {
       const owner = await this.bridge.pairDevice('labOwner', '{}', generation);

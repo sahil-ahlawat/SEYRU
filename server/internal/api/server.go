@@ -92,6 +92,8 @@ func (s *Server) PublicRouter() http.Handler {
 		r.Post("/invites", s.handleCreateInvite)
 		r.Post("/invites/redeem", s.handleRedeemInvite)
 		r.Post("/invites/{inviteId}/confirm", s.handleConfirmInvite)
+		r.Post("/invites/{inviteId}/status", s.handleConfirmInvite)
+		r.Post("/invites/{inviteId}/cancel", s.handleConfirmInvite)
 
 		r.Post("/envelopes", s.handlePostEnvelope)
 		r.Get("/stream", s.handleStream)
@@ -471,7 +473,21 @@ func (s *Server) handleConfirmInvite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
-	inv, err := s.store.ConfirmInvite(r.Context(), inviteID, req.RouteID, now)
+	w.Header().Set("Cache-Control", "no-store")
+	var inv store.Invitation
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/status"):
+		inv, err = s.store.InspectInvite(r.Context(), inviteID, req.RouteID, now)
+	case strings.HasSuffix(r.URL.Path, "/cancel"):
+		if err := s.store.CancelInvite(r.Context(), inviteID, req.RouteID); err != nil {
+			writeErr(w, http.StatusConflict, "invite_unavailable")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"cancelled": true})
+		return
+	default:
+		inv, err = s.store.ConfirmInvite(r.Context(), inviteID, req.RouteID, now)
+	}
 	if err != nil {
 		writeErr(w, http.StatusConflict, "confirm_failed")
 		return

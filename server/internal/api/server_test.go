@@ -758,3 +758,54 @@ func TestAttestationFailClosedAndEnforcedPoP(t *testing.T) {
 		t.Fatalf("expected 401 on replayed attestation nonce, got %d", resp.StatusCode)
 	}
 }
+
+func TestPairingNeedsTwoExplicitApprovals(t *testing.T) {
+	e := newTestEnv(t)
+	defer e.srv.Close(context.Background())
+	a, b, stranger := e.createRoute(t, "high"), e.createRoute(t, "high"), e.createRoute(t, "high")
+	sum := sha256.Sum256([]byte("test-only secret"))
+	call := func(actor routeCreds, suffix string, data map[string]string, want int) map[string]any {
+		t.Helper()
+		if data == nil {
+			data = map[string]string{"routeId": actor.RouteID}
+		}
+		resp, raw := doJSON(t, http.MethodPost, e.pub.URL+"/v1/invites"+suffix, actor.ReadCapability, data)
+		if resp.StatusCode != want {
+			t.Fatalf("%s: got %d want %d", suffix, resp.StatusCode, want)
+		}
+		var v map[string]any
+		if err := json.Unmarshal(raw, &v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	newInvite := func() string {
+		return call(a, "", map[string]string{"routeId": a.RouteID, "inviteSecretDigestHex": hex.EncodeToString(sum[:]), "creatorBundleEnc": "sealed-a"}, 201)["inviteId"].(string)
+	}
+	id := newInvite()
+	path := "/" + id
+	if call(a, path+"/status", nil, 200)["status"] != "pending" {
+		t.Fatal("expected pending")
+	}
+	call(b, "/redeem", map[string]string{"inviteId": id, "inviteSecret": "test-only secret", "redeemerRouteId": b.RouteID, "redeemerBundleEnc": "sealed-b"}, 200)
+	call(stranger, path+"/status", nil, 409)
+	call(stranger, path+"/cancel", nil, 409)
+	call(stranger, path+"/status", map[string]string{"routeId": a.RouteID}, 401)
+	for _, actor := range []routeCreds{a, b, a} {
+		row := call(actor, path+"/status", nil, 200)
+		if row["creatorConfirmed"] != false || row["redeemerConfirmed"] != false || row["redeemerBundleEnc"] != "sealed-b" {
+			t.Fatal("polling changed consent or lost the peer bundle")
+		}
+	}
+	call(b, path+"/confirm", nil, 200)
+	if call(a, path+"/status", nil, 200)["creatorConfirmed"] != false {
+		t.Fatal("one-sided approval")
+	}
+	if call(a, path+"/confirm", nil, 200)["status"] != "confirmed" {
+		t.Fatal("both participants approved")
+	}
+	call(b, path+"/cancel", nil, 409)
+	path = "/" + newInvite()
+	call(a, path+"/cancel", nil, 200)
+	call(a, path+"/status", nil, 409)
+}

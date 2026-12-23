@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Image, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
 import {Button} from '../components/Button';
 import {ScreenShell} from '../components/ScreenShell';
@@ -28,20 +28,20 @@ export function PairingScreen({generation,mode,coordinator,onBack,onDone,onLockN
   const done = useRef(onDone);
   done.current = onDone;
 
-  function stop() {
+  const stop = useCallback(() => {
     active.current?.stop();
     active.current = null;
     void seyruBridge.pairDevice('stop','{}',generation).catch(() => undefined);
-  }
-  function reset(label = '') {
+  }, [generation]);
+  const reset = useCallback((label = '') => {
     stop();
     setView({step:'start'});
     setAlias('');
     setNotice(label);
     setScan(false);
     setBusy(false);
-  }
-  async function update(pair:Pairing, name?:string) {
+  }, [stop]);
+  const update = useCallback(async (pair:Pairing, name?:string) => {
     try {
       await pair.poll(name);
       if (active.current !== pair) return;
@@ -55,7 +55,7 @@ export function PairingScreen({generation,mode,coordinator,onBack,onDone,onLockN
     } finally {
       if (active.current === pair && name !== undefined) setBusy(false);
     }
-  }
+  }, [reset]);
   useEffect(() => {
     const timer = setInterval(() => {
       const pair = active.current;
@@ -66,10 +66,14 @@ export function PairingScreen({generation,mode,coordinator,onBack,onDone,onLockN
       else if (pair.view.step !== 'compare') void update(pair);
     }, 1500);
     return () => { clearInterval(timer); stop(); };
-  }, [generation,mode]);
+  }, [mode,reset,stop,update]);
 
   async function begin(read:boolean) {
     if (active.current) return;
+    if (!coordinator.canPair) {
+      setNotice('Device verification is not configured for this build yet.');
+      return;
+    }
     const native = (op:string,data:Record<string,unknown>) => seyruBridge.pairDevice(op,JSON.stringify(data),generation);
     const pair = new Pairing(coordinator.gateway,native,() => coordinator.issuePairRoute(mode,generation),mode);
     active.current = pair;

@@ -1114,22 +1114,16 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         val isMax = liveOnly || isMaximumRoute(routeId)
         val now = System.currentTimeMillis()
         val replayKey = "$routeId:$deliveryId"
-        val isDuplicate = if (isMax) {
-            !volatileReplayIds.add(replayKey)
-        } else {
-            if (database.hasReplayMarker(replayKey, now)) {
-                true
-            } else {
-                database.recordReplayMarker(replayKey, now + 48 * 60 * 60_000L)
-                false
-            }
-        }
+        val isDuplicate = if (isMax) volatileReplayIds.contains(replayKey) else database.hasReplayMarker(replayKey, now)
         if (isDuplicate) {
             promise.resolve(Arguments.createMap().apply { putBoolean("handled", false) })
             return
         }
         try {
             val dec = signalEngine.decryptIncoming(key, routeId, payloadBase64)
+            require(dec.targetDeliveryId == deliveryId && dec.kind in setOf("text","receipt","attachment"))
+            if (isMax) volatileReplayIds.add(replayKey)
+            else database.recordReplayMarker(replayKey, now + 48 * 60 * 60_000L)
             val res = Arguments.createMap().apply { putBoolean("handled", true) }
             if (dec.kind == "attachment") {
                 res.putString("attachment", mediaBody(routeId, dec.bodyText, key, true, liveOnly))

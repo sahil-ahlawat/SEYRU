@@ -38,16 +38,60 @@ class SeyruViewerGuardFSMTest {
         assertTrue(purges > 0)
         assertFalse(fsm.isVisible(gen1))
 
-        // Watchdog triggers stale frame cutoff (>400ms)
+        // Watchdog triggers stale frame cutoff (>2500ms)
         val gen2 = fsm.beginBiometricAuth()
         assertTrue(fsm.onBiometricSuccess(gen2))
         fsm.onFaceCountSample(gen2, 1)
         fsm.onFaceCountSample(gen2, 1)
         assertEquals(GuardState.VISIBLE, fsm.snapshot().state)
-        nowMs += 450L
+        nowMs += 2_600L
         fsm.tickWatchdog()
         assertEquals(GuardState.LOCKED, fsm.snapshot().state)
         assertEquals(GuardLossReason.STALE_FRAME, fsm.snapshot().lastReason)
+    }
+
+    @Test
+    fun noFaceUses30SecondGraceWindowAndResetsWhenFaceReturns() {
+        var nowMs = 5_000L
+        val fsm = SeyruViewerGuardFSM(clockMs = { nowMs })
+        val gen = fsm.beginBiometricAuth()
+        assertTrue(fsm.onBiometricSuccess(gen))
+        fsm.onFaceCountSample(gen, 1)
+        fsm.onFaceCountSample(gen, 1)
+        assertEquals(GuardState.VISIBLE, fsm.snapshot().state)
+
+        // First missing-face frame starts 30s countdown without locking.
+        fsm.onFaceCountSample(gen, 0)
+        assertEquals(GuardState.VISIBLE, fsm.snapshot().state)
+        assertEquals(30_000L, fsm.snapshot().noFaceRemainingMs)
+
+        // At 15s missing, still visible with 15s left.
+        for (i in 1..15) {
+            nowMs += 1_000L
+            fsm.onFaceCountSample(gen, 0)
+            fsm.tickWatchdog()
+            assertEquals(GuardState.VISIBLE, fsm.snapshot().state)
+        }
+        assertEquals(15_000L, fsm.snapshot().noFaceRemainingMs)
+
+        // Face returns -> warning resets cleanly back to 30s.
+        nowMs += 500L
+        fsm.onFaceCountSample(gen, 1)
+        assertEquals(GuardState.VISIBLE, fsm.snapshot().state)
+        assertEquals(30_000L, fsm.snapshot().noFaceRemainingMs)
+
+        // Face leaves again for full 30s -> locks with NO_FACE.
+        fsm.onFaceCountSample(gen, 0)
+        for (i in 1..29) {
+            nowMs += 1_000L
+            fsm.onFaceCountSample(gen, 0)
+            fsm.tickWatchdog()
+            assertEquals(GuardState.VISIBLE, fsm.snapshot().state)
+        }
+        nowMs += 1_000L
+        fsm.onFaceCountSample(gen, 0)
+        assertEquals(GuardState.LOCKED, fsm.snapshot().state)
+        assertEquals(GuardLossReason.NO_FACE, fsm.snapshot().lastReason)
     }
 
     @Test
@@ -61,7 +105,7 @@ class SeyruViewerGuardFSMTest {
         fsm.onFaceCountSample(gen, 1)
         assertEquals(GuardState.VISIBLE, fsm.snapshot().state)
 
-        // Advance 60s in 250ms increments while feeding fresh single-face frames (<400ms watchdog)
+        // Advance 60s in 250ms increments while feeding fresh single-face frames
         for (step in 1 until 240) {
             nowMs += 250L
             fsm.onFaceCountSample(gen, 1)

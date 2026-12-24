@@ -49,6 +49,7 @@ export interface GuardSnapshot {
   lastReason: GuardLossReason;
   lastFrameAgeMs: number;
   maximumRemainingMs: number;
+  noFaceRemainingMs?: number;
 }
 
 export interface OpaqueContactSummary {

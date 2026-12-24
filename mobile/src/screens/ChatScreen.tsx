@@ -29,6 +29,7 @@ interface ChatScreenProps {
   contact: OpaqueContactSummary;
   mode: ProtectionMode;
   maximumRemainingMs: number;
+  noFaceWarning?: string | null;
   network: NetworkConnectivity;
   messages: OpaqueMessageHandle[];
   draft: string;
@@ -70,6 +71,7 @@ export function ChatScreen({
   contact,
   mode,
   maximumRemainingMs,
+  noFaceWarning,
   network,
   messages,
   draft,
@@ -149,6 +151,10 @@ export function ChatScreen({
         </Pressable>
         {mode === 'standard' && contact.strictestMode === 'standard' && contact.verified && !contact.identityChanged && !contact.blocked ? (
           <BrowserLink key={contact.routeId + generation} generation={generation} messages={messages} onDraft={onChangeDraft} draft={draft} />
+        ) : null}
+
+        {noFaceWarning ? (
+          <Banner message={noFaceWarning} tone="warning" />
         ) : null}
 
         {error ? (

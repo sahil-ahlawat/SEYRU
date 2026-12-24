@@ -10,8 +10,10 @@ import type { GuardSnapshot, NativeErrorPayload } from '../native/types';
 
 interface LockScreenProps {
   guard: GuardSnapshot;
+  frontCameraAvailable?: boolean;
   error: NativeErrorPayload | null;
   onUnlock: () => void;
+  onSwitchToStandardMode?: () => void;
   onOpenSettingsWithBiometric: () => void;
   onEraseIdentity: () => void;
   onDismissError: () => void;
@@ -23,14 +25,23 @@ interface LockScreenProps {
  */
 export function LockScreen({
   guard,
+  frontCameraAvailable = true,
   error,
   onUnlock,
+  onSwitchToStandardMode,
   onOpenSettingsWithBiometric,
   onEraseIdentity,
   onDismissError,
 }: LockScreenProps): React.JSX.Element {
   const [showRecoveryHelp, setShowRecoveryHelp] = useState(false);
   const [confirmErase, setConfirmErase] = useState(false);
+  const showStandardFallback =
+    guard.mode !== 'standard' &&
+    Boolean(onSwitchToStandardMode) &&
+    (!frontCameraAvailable ||
+      guard.lastReason === 'camera_error' ||
+      guard.lastReason === 'stale_frame' ||
+      guard.lastReason === 'no_face');
 
   const statusLabel =
     guard.state === 'CHECKING'
@@ -99,18 +110,33 @@ export function LockScreen({
             onPress={onUnlock}
           />
 
-          <Button
-            testID="lock-settings-btn"
-            variant="secondary"
-            title={en.lock.openPrivacySettings}
-            onPress={onOpenSettingsWithBiometric}
-          />
+          {showStandardFallback && onSwitchToStandardMode ? (
+            <Button
+              testID="lock-standard-fallback-btn"
+              variant="secondary"
+              disabled={guard.state === 'AUTH_PENDING' || guard.state === 'CHECKING'}
+              title="Use biometric only (Standard mode)"
+              onPress={onSwitchToStandardMode}
+            />
+          ) : null}
 
-          <Button
-            variant="ghost"
-            title={en.lock.recoveryHelp}
-            onPress={() => setShowRecoveryHelp((v) => !v)}
-          />
+          <View style={styles.secondaryRow}>
+            <Button
+              compact
+              testID="lock-settings-btn"
+              variant="ghost"
+              title={en.lock.openPrivacySettings}
+              onPress={onOpenSettingsWithBiometric}
+              style={styles.flexBtn}
+            />
+            <Button
+              compact
+              variant="ghost"
+              title={en.lock.recoveryHelp}
+              onPress={() => setShowRecoveryHelp((v) => !v)}
+              style={styles.flexBtn}
+            />
+          </View>
 
           {showRecoveryHelp ? (
             <View style={styles.infoCard}>
@@ -199,7 +225,11 @@ const styles = StyleSheet.create({
     maxWidth: 320,
   },
   actions: {
-    gap: tokens.space.md,
+    gap: tokens.space.sm,
+  },
+  secondaryRow: {
+    flexDirection: 'row',
+    gap: tokens.space.sm,
   },
   infoCard: {
     backgroundColor: tokens.colors.surface,

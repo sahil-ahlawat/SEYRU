@@ -83,6 +83,7 @@ export const initialAppState: AppState = {
     lastReason: 'initial',
     lastFrameAgeMs: 0,
     maximumRemainingMs: 60_000,
+    noFaceRemainingMs: 30_000,
   },
   capabilities: {
     biometricAvailable: false,

@@ -17,6 +17,7 @@ export interface SeyruNativeModuleSpec {
   getGuardSnapshot(): Promise<GuardSnapshot>;
   initializeIdentity(mode: ProtectionMode, acceptedTermsVersion: string): Promise<GuardSnapshot>;
   requestUnlock(generation: number): Promise<GuardSnapshot>;
+  switchToStandardMode(): Promise<GuardSnapshot>;
   requestSettingsUnlock(generation: number): Promise<{ authorized: boolean; generation: number }>;
   lockNow(reason: string): Promise<GuardSnapshot>;
   setProtectionMode(mode: ProtectionMode, generation: number): Promise<GuardSnapshot>;
@@ -209,6 +210,13 @@ export class SeyruSecurityBridge {
   async requestUnlock(): Promise<GuardSnapshot> {
     const mod = this.requireModule();
     const snap = await mod.requestUnlock(this.activeGeneration);
+    this.activeGeneration = snap.sessionGeneration;
+    return snap;
+  }
+
+  async switchToStandardMode(): Promise<GuardSnapshot> {
+    const mod = this.requireModule();
+    const snap = await mod.switchToStandardMode();
     this.activeGeneration = snap.sessionGeneration;
     return snap;
   }

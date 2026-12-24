@@ -513,6 +513,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             putString("lastReason", snap.lastReason.name.lowercase())
             putDouble("lastFrameAgeMs", snap.lastFrameAgeMs.toDouble())
             putDouble("maximumRemainingMs", snap.maximumRemainingMs.toDouble())
+            putDouble("noFaceRemainingMs", snap.noFaceRemainingMs.toDouble())
         }
     }
 
@@ -579,6 +580,13 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun requestUnlock(generation: Double, promise: Promise) {
+        requestUnlockInternal(forSettingsOnly = false, promise = promise)
+    }
+
+    @ReactMethod
+    fun switchToStandardMode(promise: Promise) {
+        // Safe camera-free fallback: requires hardware biometric auth before switching to STANDARD.
+        fsm.setMode(ProtectionMode.STANDARD)
         requestUnlockInternal(forSettingsOnly = false, promise = promise)
     }
 

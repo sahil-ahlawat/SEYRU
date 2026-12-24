@@ -97,10 +97,15 @@ class SeyruCameraGuard(
                     analyzeFrame(imageProxy, generation)
                 }
 
+                val selector = if (scanOnly) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
+                if (!provider.hasCamera(selector)) {
+                    fsm.onBiometricFailure(generation, GuardLossReason.CAMERA_ERROR)
+                    return@addListener
+                }
                 provider.unbindAll()
                 provider.bindToLifecycle(
                     lifecycleOwner,
-                    if (scanOnly) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA,
+                    selector,
                     analysis,
                 )
             } catch (_: Exception) {

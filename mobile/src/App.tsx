@@ -318,6 +318,19 @@ export function App(): React.JSX.Element {
     }
   };
 
+  const handleSwitchToStandardMode = async () => {
+    if (setupBusy.current) return;
+    setupBusy.current = true;
+    try {
+      const snap = await seyruBridge.switchToStandardMode();
+      dispatch({ type: 'GUARD_UPDATED', guard: snap });
+    } catch (err) {
+      dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) });
+    } finally {
+      setupBusy.current = false;
+    }
+  };
+
   const handleEraseIdentity = async () => {
     try {
       if (syncRef.current) syncRef.current.pickerReturn = null;
@@ -355,6 +368,15 @@ export function App(): React.JSX.Element {
 
   const findContact = (routeId: string): OpaqueContactSummary | undefined =>
     state.contacts.find((c) => c.routeId === routeId);
+
+  const noFaceRemainingMs = state.guard.noFaceRemainingMs ?? 30_000;
+  const noFaceWarning =
+    state.guard.state === 'VISIBLE' &&
+    state.guard.mode !== 'standard' &&
+    noFaceRemainingMs < 30_000 &&
+    noFaceRemainingMs > 0
+      ? `Face not detected — locking in ${Math.ceil(noFaceRemainingMs / 1000)}s. Look at the front camera to stay unlocked.`
+      : null;
 
   const inboxContacts: OpaqueContactSummary[] = state.contacts.map(c =>
     offers.has(c.routeId) && !c.blocked && !c.identityChanged
@@ -411,6 +433,7 @@ export function App(): React.JSX.Element {
         <PrivacySettingsScreen
           onRefreshAccess={refreshAccess}
           mode={state.guard.mode}
+          noFaceWarning={noFaceWarning}
           capabilities={state.capabilities}
           relayCallsDefault={state.relayCallsDefault}
           directConnectionEnabled={state.directConnectionEnabled}
@@ -527,9 +550,13 @@ export function App(): React.JSX.Element {
       return (
         <LockScreen
           guard={state.guard}
+          frontCameraAvailable={state.capabilities.frontCameraAvailable}
           error={state.errorBanner}
           onUnlock={() => {
             void handleUnlock();
+          }}
+          onSwitchToStandardMode={() => {
+            void handleSwitchToStandardMode();
           }}
           onOpenSettingsWithBiometric={() => {
             void handleOpenSettingsFromLock();
@@ -545,7 +572,7 @@ export function App(): React.JSX.Element {
     if (r.name === 'pairing') {
       const generation = state.guard.sessionGeneration;
       return <PairingScreen key={generation} coordinator={syncRef.current!}
-        generation={generation} mode={state.guard.mode}
+        generation={generation} mode={state.guard.mode} noFaceWarning={noFaceWarning}
         onDone={async () => {
           await refreshContacts(generation);
           await syncRef.current?.refreshSubscriptions(generation);
@@ -564,6 +591,7 @@ export function App(): React.JSX.Element {
           <InboxScreen
             mode={state.guard.mode}
             network={state.network}
+            noFaceWarning={noFaceWarning}
             contacts={inboxContacts}
             error={state.errorBanner}
             onOpenChat={(id) => {
@@ -588,6 +616,7 @@ export function App(): React.JSX.Element {
           contact={contact}
           mode={state.guard.mode}
           maximumRemainingMs={state.guard.maximumRemainingMs}
+          noFaceWarning={noFaceWarning}
           network={state.network}
           messages={state.activeMessages}
           draft={currentDraft}
@@ -792,6 +821,7 @@ export function App(): React.JSX.Element {
       <InboxScreen
         mode={state.guard.mode}
         network={state.network}
+        noFaceWarning={noFaceWarning}
         contacts={inboxContacts}
         error={state.errorBanner}
         onOpenChat={(id) => {

@@ -1,5 +1,6 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {Image, ScrollView, StyleSheet, Text, TextInput, View} from 'react-native';
+import {Banner} from '../components/Banner';
 import {Button} from '../components/Button';
 import {ScreenShell} from '../components/ScreenShell';
 import {tokens} from '../theme/tokens';
@@ -11,13 +12,14 @@ import type {ProtectionMode} from '../native/types';
 type Props = {
   generation: number;
   mode: ProtectionMode;
+  noFaceWarning?: string | null;
   coordinator: SeyruSyncCoordinator;
   onBack: () => void;
   onDone: () => Promise<void>;
   onLockNow: () => void;
 };
 
-export function PairingScreen({generation,mode,coordinator,onBack,onDone,onLockNow}:Props) {
+export function PairingScreen({generation,mode,noFaceWarning,coordinator,onBack,onDone,onLockNow}:Props) {
   const active = useRef<Pairing|null>(null);
   const [view,setView] = useState<PairView>({step:'start'});
   const [alias,setAlias] = useState('');
@@ -71,7 +73,7 @@ export function PairingScreen({generation,mode,coordinator,onBack,onDone,onLockN
   async function begin(read:boolean) {
     if (active.current) return;
     if (!coordinator.canPair) {
-      setNotice('Device verification is not configured for this build yet.');
+      setNotice('Live QR pairing is waiting on server device verification (seyruu-api.varjiis.com currently runs in health-only attestation mode). Enable Play Integrity / dev_isolated mode on the server to activate pairing.');
       return;
     }
     const native = (op:string,data:Record<string,unknown>) => seyruBridge.pairDevice(op,JSON.stringify(data),generation);
@@ -103,15 +105,16 @@ export function PairingScreen({generation,mode,coordinator,onBack,onDone,onLockN
 
   return <ScreenShell title="Add a contact" onBack={onBack} onLockNow={onLockNow}>
     <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+      {noFaceWarning ? <Banner message={noFaceWarning} tone="warning" /> : null}
       {seyruBridge.pairLab && <Text style={styles.accent}>USB test build · local relay only</Text>}
-      {!!notice && <Text accessibilityRole="alert" style={styles.body}>{notice}</Text>}
-      {view.step === 'start' && !busy && <>
+      {!!notice && <Banner message={notice} tone="info" onDismiss={() => setNotice('')} />}
+      {view.step === 'start' && !busy && <View style={styles.card}>
         <Text style={styles.heading}>Pair in person</Text>
-        <Text style={styles.body}>Use {mode} mode on both phones. Show your code on one phone and scan it on the other.</Text>
+        <Text style={styles.body}>Use {mode} mode on both phones. Show your QR code on one phone and scan it on the other.</Text>
         <Button title="Show my QR code" variant="primary" onPress={() => void begin(false)}/>
         <Button title="Scan a QR code" variant="secondary" onPress={() => void begin(true)}/>
         <Text style={styles.note}>Camera frames stay on this phone. Share your code only with the person you want to add.</Text>
-      </>}
+      </View>}
       {view.step === 'start' && busy && <Text style={styles.body}>{scan ? mode === 'standard'
         ? 'Point the rear camera at their code. Scanning for 30 seconds…'
         : 'Hold their code beside your face, facing your front camera. Keep your face visible.' : 'Connecting…'}</Text>}
@@ -140,7 +143,7 @@ export function PairingScreen({generation,mode,coordinator,onBack,onDone,onLockN
 
 const c = tokens.colors;
 const styles = StyleSheet.create({
-  scroll:{padding:22,gap:18}, heading:{fontSize:25,fontWeight:'600',color:c.text},
+  scroll:{padding:22,gap:16}, card:{backgroundColor:c.surface,borderRadius:tokens.radius.panel,padding:18,gap:14}, heading:{fontSize:24,fontWeight:'700',color:c.text},
   body:{fontSize:16,lineHeight:24,color:c.text}, note:{fontSize:14,lineHeight:21,color:c.muted},
   accent:{color:c.mint,fontWeight:'600'},code:{fontSize:22,letterSpacing:1,lineHeight:34,textAlign:'center',color:c.mint},
   frame:{backgroundColor:'#fff',padding:14,borderRadius:18,alignSelf:'center',width:'96%',maxWidth:340},

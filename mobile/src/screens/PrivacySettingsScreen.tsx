@@ -1,6 +1,7 @@
 import {DeviceAccess} from './DeviceAccess';
 import React, { useState } from 'react';
 import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Banner } from '../components/Banner';
 import { Button } from '../components/Button';
 import { ScreenShell } from '../components/ScreenShell';
 import { en } from '../i18n/en';
@@ -9,6 +10,7 @@ import type { DeviceCapabilities, ProtectionMode } from '../native/types';
 
 interface PrivacySettingsScreenProps {
   mode: ProtectionMode;
+  noFaceWarning?: string | null;
   capabilities: DeviceCapabilities;
   onRefreshAccess: () => Promise<void>;
   relayCallsDefault: boolean;
@@ -29,6 +31,7 @@ interface PrivacySettingsScreenProps {
 
 export function PrivacySettingsScreen({
   mode,
+  noFaceWarning,
   capabilities,
   onRefreshAccess,
   relayCallsDefault,
@@ -53,6 +56,7 @@ export function PrivacySettingsScreen({
       onLockNow={onLockNow}
     >
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
+        {noFaceWarning ? <Banner message={noFaceWarning} tone="warning" /> : null}
         <View style={styles.card}>
           <Text style={styles.cardTitle}>
             {en.settings.viewerGuardCard} ·{' '}

@@ -1,5 +1,5 @@
 import {DeviceAccess} from './DeviceAccess';
-import React from 'react';
+import React, { useEffect } from 'react';
 import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { Button } from '../components/Button';
 import { ScreenShell } from '../components/ScreenShell';
@@ -46,6 +46,17 @@ export function OnboardingScreen({
   onDismissError,
 }: OnboardingScreenProps): React.JSX.Element {
   const needsCameraDisclosure = selectedMode === 'high' || selectedMode === 'maximum';
+
+  useEffect(() => {
+    if (
+      step === 'mode_select' &&
+      capabilities.biometricAvailable &&
+      !capabilities.frontCameraAvailable &&
+      selectedMode !== 'standard'
+    ) {
+      onSelectMode('standard');
+    }
+  }, [step, capabilities.biometricAvailable, capabilities.frontCameraAvailable, selectedMode, onSelectMode]);
 
   return (
     <ScreenShell
@@ -157,6 +168,13 @@ export function OnboardingScreen({
             <Text style={styles.sectionHeading} allowFontScaling maxFontSizeMultiplier={2.0}>
               {en.onboarding.modeTitle}
             </Text>
+
+            {capabilities.biometricAvailable && !capabilities.frontCameraAvailable ? (
+              <Banner
+                tone="info"
+                message="No front camera detected on this device. Standard mode (hardware biometric unlock only) is selected automatically."
+              />
+            ) : null}
 
             <DeviceAccess capabilities={capabilities} onRefresh={onRefreshAccess} busy={busy}/>
 

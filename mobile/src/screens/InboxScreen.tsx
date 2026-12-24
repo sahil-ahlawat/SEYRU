@@ -16,6 +16,7 @@ import type { NetworkConnectivity } from '../state/appReducer';
 interface InboxScreenProps {
   mode: ProtectionMode;
   network: NetworkConnectivity;
+  noFaceWarning?: string | null;
   contacts: OpaqueContactSummary[];
   error: NativeErrorPayload | null;
   onOpenChat: (routeId: string) => void;
@@ -43,6 +44,7 @@ function formatUnreadKind(kind: OpaqueContactSummary['unreadKind']): string {
 export function InboxScreen({
   mode,
   network,
+  noFaceWarning,
   contacts,
   error,
   onOpenChat,
@@ -77,6 +79,10 @@ export function InboxScreen({
       }
     >
       <View style={styles.root}>
+        {noFaceWarning ? (
+          <Banner message={noFaceWarning} tone="warning" />
+        ) : null}
+
         {error ? (
           <Banner message={error.message} tone="danger" onDismiss={onDismissError} />
         ) : null}

@@ -35,11 +35,13 @@ data class GuardSnapshot(
     val lastReason: GuardLossReason,
     val lastFrameAgeMs: Long,
     val maximumRemainingMs: Long,
+    val noFaceRemainingMs: Long = SeyruViewerGuardFSM.NO_FACE_GRACE_MS,
 )
 
 /**
  * Authoritative native finite state machine for Viewer Guard (S02).
  * Uses monotonic time exclusively and rejects any callback whose sessionGeneration mismatches.
+ * Includes a 30-second face-missing grace window with live countdown before locking.
  */
 class SeyruViewerGuardFSM(
     private val clockMs: () -> Long,
@@ -47,7 +49,8 @@ class SeyruViewerGuardFSM(
     private val onPurgeSensitiveState: () -> Unit = {},
 ) {
     companion object {
-        const val STALE_FRAME_CUTOFF_MS = 400L
+        const val STALE_FRAME_CUTOFF_MS = 2_500L
+        const val NO_FACE_GRACE_MS = 30_000L
         const val MAXIMUM_WINDOW_MS = 60_000L
         const val REQUIRED_STABLE_SINGLE_FACE_FRAMES = 2
     }
@@ -58,6 +61,8 @@ class SeyruViewerGuardFSM(
     private var lastReason: GuardLossReason = GuardLossReason.INITIAL
     private var lastFrameMonoMs: Long = 0L
     private var visibleStartedMonoMs: Long = 0L
+    private var noFaceSinceMonoMs: Long = 0L
+    private var lastNoFaceEmittedSec: Int = -1
     private var consecutiveSingleFaceFrames: Int = 0
     private var settingsAuthorizedGeneration: Long = -1L
 
@@ -70,6 +75,11 @@ class SeyruViewerGuardFSM(
         } else {
             MAXIMUM_WINDOW_MS
         }
+        val noFaceRemaining = if (mode != ProtectionMode.STANDARD && state == GuardState.VISIBLE && noFaceSinceMonoMs > 0L) {
+            (NO_FACE_GRACE_MS - (now - noFaceSinceMonoMs)).coerceAtLeast(0L)
+        } else {
+            NO_FACE_GRACE_MS
+        }
         return GuardSnapshot(
             state = state,
             mode = mode,
@@ -77,6 +87,7 @@ class SeyruViewerGuardFSM(
             lastReason = lastReason,
             lastFrameAgeMs = frameAge,
             maximumRemainingMs = maxRemaining,
+            noFaceRemainingMs = noFaceRemaining,
         )
     }
 
@@ -91,6 +102,8 @@ class SeyruViewerGuardFSM(
         generation += 1L
         state = GuardState.AUTH_PENDING
         consecutiveSingleFaceFrames = 0
+        noFaceSinceMonoMs = 0L
+        lastNoFaceEmittedSec = -1
         settingsAuthorizedGeneration = -1L
         emit()
         return generation
@@ -108,6 +121,8 @@ class SeyruViewerGuardFSM(
             return true
         }
         val now = clockMs()
+        noFaceSinceMonoMs = 0L
+        lastNoFaceEmittedSec = -1
         if (mode == ProtectionMode.STANDARD) {
             state = GuardState.VISIBLE
             visibleStartedMonoMs = now
@@ -143,6 +158,9 @@ class SeyruViewerGuardFSM(
         val now = clockMs()
         if (faceCount == 1) {
             lastFrameMonoMs = now
+            val hadWarning = noFaceSinceMonoMs > 0L
+            noFaceSinceMonoMs = 0L
+            lastNoFaceEmittedSec = -1
             if (state == GuardState.CHECKING) {
                 consecutiveSingleFaceFrames += 1
                 if (consecutiveSingleFaceFrames >= REQUIRED_STABLE_SINGLE_FACE_FRAMES) {
@@ -150,11 +168,38 @@ class SeyruViewerGuardFSM(
                     visibleStartedMonoMs = now
                     emit()
                 }
+            } else if (hadWarning) {
+                emit()
             }
             return snapshot()
         }
-        val reason = if (faceCount == 0) GuardLossReason.NO_FACE else GuardLossReason.MULTIPLE_FACES
-        lock(reason)
+        if (faceCount == 0) {
+            lastFrameMonoMs = now
+            if (state == GuardState.CHECKING) {
+                consecutiveSingleFaceFrames = 0
+                return snapshot()
+            }
+            // Start or continue 30-second grace window while VISIBLE instead of instant lock.
+            if (noFaceSinceMonoMs == 0L) {
+                noFaceSinceMonoMs = now
+                val remSec = ((NO_FACE_GRACE_MS + 999L) / 1000L).toInt()
+                lastNoFaceEmittedSec = remSec
+                emit()
+                return snapshot()
+            }
+            if (now - noFaceSinceMonoMs >= NO_FACE_GRACE_MS) {
+                lock(GuardLossReason.NO_FACE)
+                return snapshot()
+            }
+            val remSec = (((NO_FACE_GRACE_MS - (now - noFaceSinceMonoMs)).coerceAtLeast(0L) + 999L) / 1000L).toInt()
+            if (remSec != lastNoFaceEmittedSec) {
+                lastNoFaceEmittedSec = remSec
+                emit()
+            }
+            return snapshot()
+        }
+        // Multiple faces still lock immediately to protect against shoulder-surfing.
+        lock(GuardLossReason.MULTIPLE_FACES)
         return snapshot()
     }
 
@@ -167,6 +212,18 @@ class SeyruViewerGuardFSM(
             if (now - lastFrameMonoMs > cutoff) {
                 lock(GuardLossReason.STALE_FRAME)
                 return snapshot()
+            }
+        }
+        if (state == GuardState.VISIBLE && mode != ProtectionMode.STANDARD && noFaceSinceMonoMs > 0L) {
+            val elapsed = now - noFaceSinceMonoMs
+            if (elapsed >= NO_FACE_GRACE_MS) {
+                lock(GuardLossReason.NO_FACE)
+                return snapshot()
+            }
+            val remSec = (((NO_FACE_GRACE_MS - elapsed).coerceAtLeast(0L) + 999L) / 1000L).toInt()
+            if (remSec != lastNoFaceEmittedSec) {
+                lastNoFaceEmittedSec = remSec
+                emit()
             }
         }
         if (state == GuardState.VISIBLE && mode == ProtectionMode.MAXIMUM) {
@@ -184,6 +241,8 @@ class SeyruViewerGuardFSM(
         state = GuardState.LOCKED
         lastReason = reason
         consecutiveSingleFaceFrames = 0
+        noFaceSinceMonoMs = 0L
+        lastNoFaceEmittedSec = -1
         settingsAuthorizedGeneration = -1L
         onPurgeSensitiveState()
         val snap = snapshot()

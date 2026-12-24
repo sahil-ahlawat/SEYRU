@@ -56,7 +56,8 @@ class SeyruViewerGuardFSM(
     }
 
     private var state: GuardState = GuardState.LOCKED
-    private var mode: ProtectionMode = ProtectionMode.HIGH
+    private var mode: ProtectionMode = ProtectionMode.STANDARD
+    private var viewerCheckEnabled: Boolean = false
     private var generation: Long = 1L
     private var lastReason: GuardLossReason = GuardLossReason.INITIAL
     private var lastFrameMonoMs: Long = 0L
@@ -75,7 +76,7 @@ class SeyruViewerGuardFSM(
         } else {
             MAXIMUM_WINDOW_MS
         }
-        val noFaceRemaining = if (mode != ProtectionMode.STANDARD && state == GuardState.VISIBLE && noFaceSinceMonoMs > 0L) {
+        val noFaceRemaining = if (viewerCheckEnabled && mode != ProtectionMode.STANDARD && state == GuardState.VISIBLE && noFaceSinceMonoMs > 0L) {
             (NO_FACE_GRACE_MS - (now - noFaceSinceMonoMs)).coerceAtLeast(0L)
         } else {
             NO_FACE_GRACE_MS
@@ -95,6 +96,14 @@ class SeyruViewerGuardFSM(
     fun setMode(newMode: ProtectionMode) {
         mode = newMode
         lock(GuardLossReason.USER_LOCK)
+    }
+
+    @Synchronized
+    fun setViewerCheckEnabled(enabled: Boolean) {
+        viewerCheckEnabled = enabled
+        noFaceSinceMonoMs = 0L
+        lastNoFaceEmittedSec = -1
+        consecutiveSingleFaceFrames = 0
     }
 
     @Synchronized
@@ -123,7 +132,7 @@ class SeyruViewerGuardFSM(
         val now = clockMs()
         noFaceSinceMonoMs = 0L
         lastNoFaceEmittedSec = -1
-        if (mode == ProtectionMode.STANDARD) {
+        if (!viewerCheckEnabled || mode == ProtectionMode.STANDARD) {
             state = GuardState.VISIBLE
             visibleStartedMonoMs = now
             lastFrameMonoMs = now
@@ -152,7 +161,7 @@ class SeyruViewerGuardFSM(
         if (state != GuardState.CHECKING && state != GuardState.VISIBLE) {
             return snapshot()
         }
-        if (mode == ProtectionMode.STANDARD) {
+        if (!viewerCheckEnabled || mode == ProtectionMode.STANDARD) {
             return snapshot()
         }
         val now = clockMs()
@@ -206,7 +215,7 @@ class SeyruViewerGuardFSM(
     @Synchronized
     fun tickWatchdog(): GuardSnapshot {
         val now = clockMs()
-        if ((state == GuardState.CHECKING || state == GuardState.VISIBLE) && mode != ProtectionMode.STANDARD) {
+        if (viewerCheckEnabled && (state == GuardState.CHECKING || state == GuardState.VISIBLE) && mode != ProtectionMode.STANDARD) {
             // A cold camera can take seconds to start. No content is visible in CHECKING.
             val cutoff = if (state == GuardState.CHECKING && consecutiveSingleFaceFrames == 0) 6000L else STALE_FRAME_CUTOFF_MS
             if (now - lastFrameMonoMs > cutoff) {
@@ -214,7 +223,7 @@ class SeyruViewerGuardFSM(
                 return snapshot()
             }
         }
-        if (state == GuardState.VISIBLE && mode != ProtectionMode.STANDARD && noFaceSinceMonoMs > 0L) {
+        if (viewerCheckEnabled && state == GuardState.VISIBLE && mode != ProtectionMode.STANDARD && noFaceSinceMonoMs > 0L) {
             val elapsed = now - noFaceSinceMonoMs
             if (elapsed >= NO_FACE_GRACE_MS) {
                 lock(GuardLossReason.NO_FACE)

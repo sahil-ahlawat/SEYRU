@@ -74,11 +74,11 @@ export const initialAppState: AppState = {
   identityInitialized: false,
   onboardingStep: 'welcome',
   acceptedTerms: false,
-  selectedMode: 'high',
+  selectedMode: 'standard',
   route: { name: 'onboarding' },
   guard: {
     state: 'LOCKED',
-    mode: 'high',
+    mode: 'standard',
     sessionGeneration: 0,
     lastReason: 'initial',
     lastFrameAgeMs: 0,

@@ -38,9 +38,9 @@ const SLIDES: Slide[] = [
   },
   {
     id: 'guard',
-    tag: 'VIEWER GUARD',
-    title: 'Face-lock shield',
-    body: 'Locks instantly if someone peeks. Gives you 30 seconds if you look away.',
+    tag: 'APP LOCK',
+    title: 'Instant biometric lock',
+    body: 'Locks the second you switch apps. Opens fast with fingerprint — works in the dark on any phone.',
     Graphic: FaceGuardGraphic,
   },
   {

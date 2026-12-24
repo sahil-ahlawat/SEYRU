@@ -105,14 +105,13 @@ export function PrivacySettingsScreen({
                 key={m}
                 compact
                 variant={mode === m ? 'primary' : 'secondary'}
-                disabled={m !== 'standard' && !capabilities.frontCameraAvailable}
                 title={m.charAt(0).toUpperCase() + m.slice(1)}
                 onPress={() => onChangeMode(m)}
                 style={styles.flex}
               />
             ))}
           </View>
-          {mode === 'high' || mode === 'maximum' ? (
+          {mode === 'maximum' ? (
             <View>
               <Text style={styles.cardTitle}>{en.settings.batteryWarningTitle}</Text>
               <Text style={styles.cardBody}>{en.settings.batteryWarningBody}</Text>

@@ -179,4 +179,24 @@ describe('appReducer privacy & lifecycle invariants (P01-P05, S02)', () => {
       expect(updatedDirect.directConnectionEnabled).toBe(false);
     }
   });
+
+  test('erasing identity then syncing native LOCKED snapshot keeps user on welcome with matching generation', () => {
+    const initialized = appReducer(initialAppState, {
+      type: 'IDENTITY_INITIALIZED',
+      guard: makeSnap({ state: 'VISIBLE', mode: 'standard', sessionGeneration: 4 }),
+    });
+    const erased = appReducer(initialized, { type: 'IDENTITY_ERASED' });
+    expect(erased.identityInitialized).toBe(false);
+    expect(erased.route).toEqual({ name: 'onboarding' });
+    expect(erased.onboardingStep).toBe('welcome');
+
+    const synced = appReducer(erased, {
+      type: 'GUARD_UPDATED',
+      guard: makeSnap({ state: 'LOCKED', mode: 'standard', sessionGeneration: 5, lastReason: 'user_lock' }),
+    });
+    expect(synced.identityInitialized).toBe(false);
+    expect(synced.route).toEqual({ name: 'onboarding' });
+    expect(synced.onboardingStep).toBe('welcome');
+    expect(synced.guard.sessionGeneration).toBe(5);
+  });
 });

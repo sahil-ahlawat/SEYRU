@@ -78,34 +78,30 @@ describe('Visual & accessibility invariants across all screens (T11, P01-P10)', 
     expect(text).not.toContain('Mira Rao');
   });
 
-  test('High shows local face disclosure before setup, Standard skips camera', () => {
+  test('defaults to biometric-only Standard and lets all modes finish without a face-camera blocker', () => {
     let tree!: renderer.ReactTestRenderer;
     renderer.act(() => {
       tree = renderer.create(React.createElement(App));
     });
     const props = () => tree.root.findByType(OnboardingScreen).props as React.ComponentProps<typeof OnboardingScreen>;
     renderer.act(() => { props().onToggleTerms(true); props().onSetStep('mode_select'); });
-    expect(props().selectedMode).toBe('high');
+    expect(props().selectedMode).toBe('standard');
     const complete = jest.fn();
     const step = jest.fn();
-    const renderMode = (selectedMode: 'standard' | 'high') => {
+    const renderMode = (selectedMode: 'standard' | 'high' | 'maximum') => {
       renderer.act(() => {
         tree.update(React.createElement(OnboardingScreen, {
           ...props(), selectedMode, onCompleteSetup: complete, onSetStep: step,
-          capabilities: { ...props().capabilities, biometricEnrolled: true, frontCameraAvailable: true } as React.ComponentProps<typeof OnboardingScreen>['capabilities'],
+          capabilities: { ...props().capabilities, biometricEnrolled: true, frontCameraAvailable: false } as React.ComponentProps<typeof OnboardingScreen>['capabilities'],
         }));
       });
       renderer.act(() => { tree.root.findByProps({ testID: 'onboarding-mode-continue' }).props.onPress(); });
     };
-    renderMode('high');
-    expect(step).toHaveBeenCalledWith('camera_disclosure');
-    expect(complete).not.toHaveBeenCalled();
     renderMode('standard');
-    expect(complete).toHaveBeenCalledTimes(1);
-    renderer.act(() => { tree.update(React.createElement(OnboardingScreen, { ...props(), step: 'camera_disclosure' })); });
-    const disclosure = JSON.stringify(tree.toJSON());
-    expect(disclosure).toContain('Allow camera and scan face');
-    expect(disclosure).toContain('never saves or uploads');
+    renderMode('high');
+    renderMode('maximum');
+    expect(complete).toHaveBeenCalledTimes(3);
+    expect(step).not.toHaveBeenCalledWith('camera_disclosure');
     renderer.act(() => { tree.unmount(); });
   });
 

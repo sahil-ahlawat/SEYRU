@@ -558,7 +558,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
     fun getGuardSnapshot(promise: Promise) {
         val saved = profile.getString("mode", null)
         if (saved != null && fsm.snapshot().lastReason == GuardLossReason.INITIAL && fsm.snapshot().state == GuardState.LOCKED) {
-            fsm.setMode(ProtectionMode.values().firstOrNull { it.name == saved } ?: ProtectionMode.HIGH)
+            fsm.setMode(ProtectionMode.values().firstOrNull { it.name == saved } ?: ProtectionMode.STANDARD)
         }
         promise.resolve(snapshotToWritableMap(fsm.snapshot()).apply { putBoolean("profileReady", saved != null) })
     }
@@ -570,9 +570,9 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             return
         }
         val mode = when (modeStr) {
-            "standard" -> ProtectionMode.STANDARD
+            "high" -> ProtectionMode.HIGH
             "maximum" -> ProtectionMode.MAXIMUM
-            else -> ProtectionMode.HIGH
+            else -> ProtectionMode.STANDARD
         }
         fsm.setMode(mode)
         requestUnlockInternal(forSettingsOnly = false, promise = promise)
@@ -673,9 +673,9 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             return
         }
         val mode = when (modeStr) {
-            "standard" -> ProtectionMode.STANDARD
+            "high" -> ProtectionMode.HIGH
             "maximum" -> ProtectionMode.MAXIMUM
-            else -> ProtectionMode.HIGH
+            else -> ProtectionMode.STANDARD
         }
         profile.edit().putString("mode", mode.name).apply()
         fsm.setMode(mode)
@@ -1490,7 +1490,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun eraseIdentity(timeoutMs: Double, promise: Promise) {
-        fsm.lock(GuardLossReason.USER_LOCK)
+        fsm.setMode(ProtectionMode.STANDARD)
         filesRoot.deleteRecursively()
         selected = null
         database.wipeAll()

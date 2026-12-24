@@ -291,7 +291,6 @@ export function App(): React.JSX.Element {
     setBusy(true);
     dispatch({ type: 'SET_ERROR', error: null });
     try {
-      if (state.selectedMode !== 'standard') await ensureAccess('camera');
       const snap = await seyruBridge.initializeIdentity(state.selectedMode, '2026-12-18');
       dispatch({ type: 'IDENTITY_INITIALIZED', guard: snap });
     } catch (err) {
@@ -306,7 +305,6 @@ export function App(): React.JSX.Element {
     if (setupBusy.current) return;
     setupBusy.current = true;
     try {
-      if (state.guard.mode !== 'standard') await ensureAccess('camera');
       const snap = await seyruBridge.requestUnlock();
       dispatch({ type: 'GUARD_UPDATED', guard: snap });
     } catch (err) {
@@ -340,9 +338,13 @@ export function App(): React.JSX.Element {
 
   const handleEraseIdentity = async () => {
     try {
+      setPrivacyTourOpen(false);
+      setOffers(new Set());
       if (syncRef.current) syncRef.current.pickerReturn = null;
       await seyruBridge.eraseIdentity(3000);
+      const freshGuard = await seyruBridge.getGuardSnapshot();
       dispatch({ type: 'IDENTITY_ERASED' });
+      dispatch({ type: 'GUARD_UPDATED', guard: freshGuard });
     } catch (err) {
       dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) });
     }
@@ -376,14 +378,7 @@ export function App(): React.JSX.Element {
   const findContact = (routeId: string): OpaqueContactSummary | undefined =>
     state.contacts.find((c) => c.routeId === routeId);
 
-  const noFaceRemainingMs = state.guard.noFaceRemainingMs ?? 30_000;
-  const noFaceWarning =
-    state.guard.state === 'VISIBLE' &&
-    state.guard.mode !== 'standard' &&
-    noFaceRemainingMs < 30_000 &&
-    noFaceRemainingMs > 0
-      ? `Face lost · Locking in ${Math.ceil(noFaceRemainingMs / 1000)}s`
-      : null;
+  const noFaceWarning = null;
 
   const inboxContacts: OpaqueContactSummary[] = state.contacts.map(c =>
     offers.has(c.routeId) && !c.blocked && !c.identityChanged
@@ -457,8 +452,8 @@ export function App(): React.JSX.Element {
           reducedMotion={state.reducedMotion}
           hapticsEnabled={state.hapticsEnabled}
           onChangeMode={(mode) => {
-            void withMedia(mode !== 'standard', false)
-              .then((bridge) => bridge.setProtectionMode(mode, state.guard.sessionGeneration))
+            void seyruBridge
+              .setProtectionMode(mode, state.guard.sessionGeneration)
               .then((snap) => dispatch({ type: 'GUARD_UPDATED', guard: snap }))
               .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
           }}

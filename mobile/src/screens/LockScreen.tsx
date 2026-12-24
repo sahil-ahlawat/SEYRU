@@ -35,13 +35,7 @@ export function LockScreen({
 }: LockScreenProps): React.JSX.Element {
   const [showRecoveryHelp, setShowRecoveryHelp] = useState(false);
   const [confirmErase, setConfirmErase] = useState(false);
-  const showStandardFallback =
-    guard.mode !== 'standard' &&
-    Boolean(onSwitchToStandardMode) &&
-    (!frontCameraAvailable ||
-      guard.lastReason === 'camera_error' ||
-      guard.lastReason === 'stale_frame' ||
-      guard.lastReason === 'no_face');
+  const showStandardFallback = false;
 
   const statusLabel =
     guard.state === 'CHECKING'
@@ -51,14 +45,12 @@ export function LockScreen({
         : en.lock.statusLocked;
 
   const heading =
-    guard.state === 'CHECKING' ? 'Checking for one face…' : en.lock.headingLocked;
+    guard.state === 'CHECKING' ? en.lock.headingChecking : en.lock.headingLocked;
 
   const body =
     guard.state === 'CHECKING'
-      ? 'Look at the front camera in good light. Keep only your face in view.'
-      : guard.mode === 'standard'
-        ? en.lock.bodyStandardLocked
-        : en.lock.bodyLocked;
+      ? en.lock.bodyChecking
+      : en.lock.bodyStandardLocked;
 
   return (
     <ScreenShell
@@ -91,13 +83,7 @@ export function LockScreen({
             {heading}
           </Text>
           <Text style={styles.body} allowFontScaling maxFontSizeMultiplier={2.0}>
-            {guard.state === 'LOCKED' && guard.lastReason === 'multiple_faces'
-              ? 'More than one face was detected. Try again when you are alone.'
-              : guard.state === 'LOCKED' && guard.lastReason === 'no_face'
-                ? 'No face detected. Face the camera and try again.'
-                : guard.state === 'LOCKED' && (guard.lastReason === 'camera_error' || guard.lastReason === 'stale_frame')
-                  ? 'Camera unavailable. Close other camera apps, check access and retry.'
-                  : body}
+            {body}
           </Text>
         </View>
 

@@ -23,7 +23,7 @@ export function DeviceAccess({capabilities: caps, onRefresh, busy = false}: Prop
   const [checked, setChecked] = useState(false);
   const disabled = busy || pending;
   const rows: Array<[Permission, string, boolean, string]> = [
-    ['camera', 'Camera', caps.cameraPermissionGranted, 'For QR scans, video and viewer checks. Face checks stay on this phone.'],
+    ['camera', 'Camera', caps.cameraPermissionGranted, 'Optional for scanning contact QR codes and video calls.'],
     ['microphone', 'Microphone', caps.micPermissionGranted, 'Optional for calls and voice messages.'],
     ['notifications', 'Notifications', caps.notificationPermissionGranted, 'Optional for message and call alerts.'],
   ];

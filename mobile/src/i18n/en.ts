@@ -22,16 +22,16 @@ export const en = {
     modeRecommended: 'Recommended',
     modeStandardTitle: 'Standard',
     modeStandardDesc:
-      'Biometric unlock on launch and after leaving the app. No camera monitoring.',
+      'Instant biometric unlock on launch and when switching apps. Screenshot blocking and auto-clear chats.',
     modeHighTitle: 'High',
     modeHighDesc:
-      'Adds on-device viewer guard. Hides chats when no face or multiple faces are detected. Frames are discarded immediately and never uploaded.',
+      'Adds strict relay-only voice and video calls to hide your IP address, plus stricter local protection.',
     modeMaximumTitle: 'Maximum',
     modeMaximumDesc:
-      'Live-only delivery with no offline queue, view-once media only, strict relay-only calls, and 60-second chat reauthentication.',
+      'Live-only delivery with no offline queue, view-once media only, relay-only calls, and 60-second active sessions.',
     cameraConsentTitle: 'Camera & biometrics',
     cameraConsentBody:
-      'Viewer guard uses the front camera while you view protected screens. It counts visible faces on this device without saving or uploading those checks. It cannot verify who is looking. You can turn it off in Privacy after unlocking.',
+      'Camera permission is only used when you scan a contact QR code or join a video call.',
     biometricMissingTitle: 'Biometric enrollment required',
     biometricMissingBody:
       'Enroll Face ID, Touch ID, or a strong device biometric in system settings before securing your identity. You can choose Standard mode if camera hardware is unavailable.',
@@ -45,10 +45,10 @@ export const en = {
     statusChecking: 'Checking viewer…',
     statusAuthPending: 'Confirming biometric…',
     headingLocked: 'Chats hidden',
-    headingChecking: 'One viewer only',
-    bodyLocked: 'Unlock to see your conversations. Viewer guard checks for one face.',
+    headingChecking: 'Unlocking…',
+    bodyLocked: 'Unlock with your device biometrics to open your conversations.',
     bodyStandardLocked: 'Unlock with your device biometrics to open your conversations.',
-    bodyChecking: 'Checking on-device for a single viewer.',
+    bodyChecking: 'Confirming your unlock.',
     unlockButton: 'Unlock with biometrics',
     lockNow: 'Lock now',
     openPrivacySettings: 'Privacy settings',
@@ -65,7 +65,7 @@ export const en = {
   },
   inbox: {
     title: 'Chats',
-    guardOn: 'Viewer guard on',
+    guardOn: 'High privacy on',
     guardStandard: 'Biometric lock on',
     guardMaximum: 'Maximum privacy on',
     emptyTitle: 'No contacts yet',
@@ -107,7 +107,7 @@ export const en = {
   chat: {
     verifiedStatus: 'Verified contact',
     unverifiedStatus: 'Identity changed — reverify required',
-    viewerGuardTag: 'Viewer guard on',
+    viewerGuardTag: 'Relay-only calls',
     maximumTag: 'Live-only · 60s window',
     readClearNotice: 'Read messages clear when you leave.',
     composerPlaceholder: 'Message',
@@ -207,8 +207,8 @@ export const en = {
   settings: {
     title: 'Privacy',
     backLabel: 'Settings',
-    viewerGuardCard: 'Viewer guard',
-    viewerGuardDesc: 'Hide chats if you leave the frame or another face appears.',
+    viewerGuardCard: 'Protection mode',
+    viewerGuardDesc: 'Instant biometric unlock, screenshot blocking, and auto-clear chats.',
     callRelayCard: 'Call relay',
     callRelayDesc: 'Hide your network address from the person you call.',
     unreadCard: 'Unread messages · 24 hours',
@@ -217,13 +217,13 @@ export const en = {
     pushDesc: 'Show "New message" alerts without contact names or message text.',
     highPrivacyLabel: 'High Privacy',
     highPrivacyDesc:
-      'Enhanced screen protection, continuous viewer monitoring and IP-protected communication.',
+      'Enhanced screen protection, strict relay-only calls, and IP-protected communication.',
     maximumPrivacyLabel: 'Maximum Privacy',
     maximumPrivacyDesc:
-      'Live-only encrypted communication with no persistent message storage and continuous viewer protection.',
-    batteryWarningTitle: 'Higher battery usage',
+      'Live-only encrypted communication with no persistent message storage and 60-second reauthentication.',
+    batteryWarningTitle: 'Live-only session window',
     batteryWarningBody:
-      'Continuous camera monitoring and enhanced privacy protections may increase battery consumption.',
+      'Maximum mode keeps chats in memory only and asks you to unlock every 60 seconds.',
     directConnectionLabel: 'Direct device connection',
     directConnectionDesc:
       'Send messages directly between devices when available. This can reduce server usage, but the other participant may discover your IP address.',

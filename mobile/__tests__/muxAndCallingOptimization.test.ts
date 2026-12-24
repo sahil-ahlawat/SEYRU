@@ -272,7 +272,7 @@ describe('WebRTC calling optimization & optional Standard direct P2P gate', () =
     expect(en.settings.directConnectionDesc).toContain('the other participant may discover your IP address');
     expect(en.settings.highPrivacyLabel).toBe('High Privacy');
     expect(en.settings.maximumPrivacyLabel).toBe('Maximum Privacy');
-    expect(en.settings.batteryWarningTitle).toBe('Higher battery usage');
+    expect(en.settings.batteryWarningTitle).toBe('Live-only session window');
     expect(en.chat.liveOnlyOffline).toBe('Both participants must be online in Maximum Privacy.');
     expect(en.chat.statusDeliveryUncertain).toBe('Delivery uncertain');
     expect(en.settings.pushDesc).toContain('New message');

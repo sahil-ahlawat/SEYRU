@@ -1,7 +1,7 @@
 import {DeviceAccess} from './DeviceAccess';
 import {PermissionIntroScreen} from './PermissionIntroScreen';
 import {PrivacyTourScreen} from './PrivacyTourScreen';
-import React, { useEffect } from 'react';
+import React from 'react';
 import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { Button } from '../components/Button';
 import { ScreenShell } from '../components/ScreenShell';
@@ -47,19 +47,6 @@ export function OnboardingScreen({
   onOpenPolicy,
   onDismissError,
 }: OnboardingScreenProps): React.JSX.Element {
-  const needsCameraDisclosure = selectedMode === 'high' || selectedMode === 'maximum';
-
-  useEffect(() => {
-    if (
-      step === 'mode_select' &&
-      capabilities.biometricAvailable &&
-      !capabilities.frontCameraAvailable &&
-      selectedMode !== 'standard'
-    ) {
-      onSelectMode('standard');
-    }
-  }, [step, capabilities.biometricAvailable, capabilities.frontCameraAvailable, selectedMode, onSelectMode]);
-
   if (step === 'privacy_tour') {
     return (
       <PrivacyTourScreen
@@ -118,7 +105,7 @@ export function OnboardingScreen({
               {en.brand.subtitle}
             </Text>
             <Text style={styles.noteText} allowFontScaling maxFontSizeMultiplier={2.0}>
-              Create a private profile on this phone. Choose a face check with High or Maximum, or use Standard without the camera.
+              Create a private profile on this phone. Protected by your device biometrics — works fast in any lighting and on every Android phone.
             </Text>
             <View style={styles.bottomCta}>
               <Button
@@ -201,13 +188,6 @@ export function OnboardingScreen({
               {en.onboarding.modeTitle}
             </Text>
 
-            {capabilities.biometricAvailable && !capabilities.frontCameraAvailable ? (
-              <Banner
-                tone="info"
-                message="No front camera detected on this device. Standard mode (hardware biometric unlock only) is selected automatically."
-              />
-            ) : null}
-
             <DeviceAccess capabilities={capabilities} onRefresh={onRefreshAccess} busy={busy}/>
 
             {(
@@ -216,22 +196,19 @@ export function OnboardingScreen({
                   id: 'standard' as const,
                   title: en.onboarding.modeStandardTitle,
                   desc: en.onboarding.modeStandardDesc,
-                  badge: null,
-                  disabled: false,
+                  badge: en.onboarding.modeRecommended,
                 },
                 {
                   id: 'high' as const,
                   title: en.onboarding.modeHighTitle,
                   desc: en.onboarding.modeHighDesc,
-                  badge: en.onboarding.modeRecommended,
-                  disabled: !capabilities.frontCameraAvailable,
+                  badge: null,
                 },
                 {
                   id: 'maximum' as const,
                   title: en.onboarding.modeMaximumTitle,
                   desc: en.onboarding.modeMaximumDesc,
                   badge: null,
-                  disabled: !capabilities.frontCameraAvailable,
                 },
               ] as const
             ).map((option) => {
@@ -242,7 +219,6 @@ export function OnboardingScreen({
                   style={[
                     styles.card,
                     active ? styles.activeCard : undefined,
-                    option.disabled ? styles.disabledCard : undefined,
                   ]}
                 >
                   <View style={styles.modeHeader}>
@@ -260,7 +236,6 @@ export function OnboardingScreen({
                   </Text>
                   <Button
                     variant={active ? 'primary' : 'secondary'}
-                    disabled={option.disabled}
                     title={active ? `${option.title} selected` : `Select ${option.title}`}
                     onPress={() => onSelectMode(option.id)}
                   />
@@ -271,15 +246,9 @@ export function OnboardingScreen({
             <Button
               testID="onboarding-mode-continue"
               variant="primary"
-              disabled={busy || !capabilities.biometricEnrolled || (needsCameraDisclosure && !capabilities.frontCameraAvailable)}
-              title={en.onboarding.continueAction}
-              onPress={() => {
-                if (needsCameraDisclosure) {
-                  onSetStep('camera_disclosure');
-                } else {
-                  onCompleteSetup();
-                }
-              }}
+              disabled={busy || !capabilities.biometricEnrolled}
+              title={busy ? 'Follow the device prompt…' : 'Create profile & unlock'}
+              onPress={onCompleteSetup}
             />
           </View>
         ) : null}

@@ -24,14 +24,13 @@ interface PermissionIntroScreenProps {
 }
 
 export function PermissionIntroScreen({
-  mode,
   capabilities,
   busy,
   onRefreshAccess,
   onComplete,
   onBack,
 }: PermissionIntroScreenProps): React.JSX.Element {
-  const needsCamera = mode !== 'standard' && capabilities.frontCameraAvailable;
+  const needsCamera = false;
   const steps: PermStep[] = capabilities.frontCameraAvailable
     ? ['biometric', 'camera', 'microphone', 'notifications']
     : ['biometric', 'microphone', 'notifications'];
@@ -136,11 +135,11 @@ export function PermissionIntroScreen({
       Graphic: PermBiometricGraphic,
     },
     camera: {
-      badge: capabilities.cameraPermissionGranted ? 'ALLOWED' : needsCamera ? 'REQUIRED' : 'OPTIONAL',
-      title: 'On-device camera',
-      body: 'Counts faces on your phone only. Zero photos are saved or sent.',
+      badge: capabilities.cameraPermissionGranted ? 'ALLOWED' : 'OPTIONAL',
+      title: 'Camera access',
+      body: 'Only used when you scan a contact QR code or join a video call.',
       cta: capabilities.cameraPermissionGranted ? 'Continue' : 'Allow camera',
-      optional: !needsCamera,
+      optional: true,
       Graphic: PermCameraGraphic,
     },
     microphone: {

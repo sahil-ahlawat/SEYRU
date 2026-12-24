@@ -192,7 +192,7 @@ jobs:
           # Walk through single-screen Permission Intro slider (biometric -> camera -> microphone -> notifications)
           for step_try in range(25):
               nodes = tree()
-              ids = {n.get('resource-id','').split('/')[-1]: n for n in nodes}
+              ids = {n.get('resource-id','').split('/')[-1]: n.attrib for n in nodes}
               if 'enroll-biometrics' in ids:
                   print('Reached mode_select after permission intro slider')
                   break

@@ -133,3 +133,59 @@ jobs:
           sleep 2
           adb shell am start -W -n "$pkg/app.seyru.mobile.MainActivity"
           check_ui
+          echo "Exercise onboarding switches and Android security settings"
+          python3 - <<'PY'
+          import subprocess, time, re, xml.etree.ElementTree as ET
+          def shell(*args):
+              return subprocess.check_output(['adb','shell',*map(str,args)], text=True)
+          def tree():
+              try:
+                  shell('uiautomator','dump','/sdcard/access.xml')
+                  return list(ET.fromstring(shell('cat','/sdcard/access.xml')).iter('node'))
+              except (ET.ParseError,subprocess.CalledProcessError):
+                  return []
+          def find(value, scroll=False):
+              for attempt in range(7):
+                  nodes = tree()
+                  for node in nodes:
+                      attrs = node.attrib
+                      if value == 'I confirm' and attrs.get("checkable") == "true":
+                          return attrs
+                      if value == 'I confirm':
+                          continue
+                      if value in ('Camera','Microphone','Notifications') and attrs.get('checkable') != 'true':
+                          continue
+                      if value in (attrs.get('text'), attrs.get('content-desc'), attrs.get('resource-id','').split('/')[-1]):
+                          return attrs
+                  if nodes and scroll and attempt > 0:
+                      shell('input','swipe',width//2,int(height*.78),width//2,int(height*.32),400)
+                  time.sleep(.6)
+              raise RuntimeError('Missing UI '+value+' '+str([(n.get('resource-id'),n.get('text')) for n in nodes][-20:]))
+          def tap(n):
+              x,y,r,b = map(int,re.findall(r'\d+',n['bounds']))
+              shell('input','tap',(x+r)//2,(y+b)//2)
+              time.sleep(1)
+          width,height = map(int,re.findall(r'(\d+)x(\d+)',shell('wm','size'))[-1])
+          tap(find('Create private profile',True))
+          tap(find('I confirm',True))
+          tap(find('Continue',True))
+          find('Set up fingerprint')
+          for label in ('Camera','Microphone','Notifications'):
+              assert find(label,True)['checkable']=='true', label
+          for _ in range(3):
+              shell('input','swipe',width//2,int(height*.32),width//2,int(height*.83),400)
+          tap(find('Camera',True))
+          tap(find('permission_allow_foreground_only_button'))
+          assert find('Camera')['checked']=='true'
+          print('Camera permission granted via Android prompt and switch updated')
+          for _ in range(3):
+              shell('input','swipe',width//2,int(height*.32),width//2,int(height*.83),400)
+          tap(find('Open security settings'))
+          assert any(n.get('package')=='com.android.settings' for n in tree()), 'Settings did not open'
+          print('Verified Android security settings opened')
+          shell('am','start','-W','-n','app.seyru.mobile.dev/app.seyru.mobile.MainActivity')
+          tap(find('Set up fingerprint',True))
+          activities = shell('dumpsys','activity','activities')
+          assert any('com.android.settings' in l for l in activities.splitlines() if 'ResumedActivity' in l or 'topResumedActivity' in l) or any(n.get('package')=='com.android.settings' for n in tree()), 'Enrollment did not open'
+          print('Verified enrollment opens system UI')
+          PY

@@ -66,7 +66,6 @@ export function App(): React.JSX.Element {
   guardRef.current = state.guard;
   const setupBusy = useRef(false);
   const [resume, setResume] = useState(0);
-  const [alerts, setAlerts] = useState(false);
   const [busy, setBusy] = useState(false);
   const lockNow = useCallback(
     async (reason: string) => {
@@ -246,6 +245,11 @@ export function App(): React.JSX.Element {
     }
   }, []);
 
+  const refreshAccess = async () => {
+    const capabilities = await seyruBridge.getCapabilities();
+    dispatch({type: 'CAPABILITIES_LOADED', capabilities});
+  };
+
   const ensureAccess = async (kind: 'camera' | 'microphone' | 'notifications') => {
     const ok = await seyruBridge.requestMediaPermission(kind);
     const capabilities = await seyruBridge.getCapabilities();
@@ -281,7 +285,6 @@ export function App(): React.JSX.Element {
     dispatch({ type: 'SET_ERROR', error: null });
     try {
       if (state.selectedMode !== 'standard') await ensureAccess('camera');
-      if (alerts) await ensureAccess('notifications');
       const snap = await seyruBridge.initializeIdentity(state.selectedMode, '2026-12-18');
       dispatch({ type: 'IDENTITY_INITIALIZED', guard: snap });
     } catch (err) {
@@ -382,8 +385,7 @@ export function App(): React.JSX.Element {
         <OnboardingScreen
           step={state.onboardingStep}
           busy={busy}
-          alerts={alerts}
-          onAlerts={setAlerts}
+          onRefreshAccess={refreshAccess}
           acceptedTerms={state.acceptedTerms}
           selectedMode={state.selectedMode}
           capabilities={state.capabilities}
@@ -399,13 +401,6 @@ export function App(): React.JSX.Element {
           onOpenPolicy={(topic) =>
             dispatch({ type: 'NAVIGATE', route: { name: 'policy', topic } })
           }
-          onOpenDeviceSettings={() => {
-            if (Platform.OS === 'android') {
-              void Linking.sendIntent(Number(Platform.Version) >= 30 ? 'android.settings.BIOMETRIC_ENROLL' : 'android.settings.SECURITY_SETTINGS').catch(() => Linking.sendIntent('android.settings.SECURITY_SETTINGS')).catch(() => Linking.openSettings());
-            } else {
-              Alert.alert('Set up biometrics', 'Open Settings, then Face ID & Passcode or Touch ID & Passcode. Return to Seyru after enrollment.');
-            }
-          }}
           onDismissError={() => dispatch({ type: 'SET_ERROR', error: null })}
         />
       );
@@ -414,6 +409,7 @@ export function App(): React.JSX.Element {
     if (r.name === 'settings' && (state.guard.state === 'VISIBLE' || state.settingsUnlocked)) {
       return (
         <PrivacySettingsScreen
+          onRefreshAccess={refreshAccess}
           mode={state.guard.mode}
           capabilities={state.capabilities}
           relayCallsDefault={state.relayCallsDefault}

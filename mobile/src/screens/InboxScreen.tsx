@@ -64,6 +64,7 @@ export function InboxScreen({
     <ScreenShell
       title={en.inbox.title}
       subtitle={modeSubtitle}
+      softNotice={noFaceWarning}
       onLockNow={onLockNow}
       rightAction={
         <Pressable
@@ -79,10 +80,6 @@ export function InboxScreen({
       }
     >
       <View style={styles.root}>
-        {noFaceWarning ? (
-          <Banner message={noFaceWarning} tone="warning" />
-        ) : null}
-
         {error ? (
           <Banner message={error.message} tone="danger" onDismiss={onDismissError} />
         ) : null}

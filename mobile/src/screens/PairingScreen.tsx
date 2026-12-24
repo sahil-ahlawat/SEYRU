@@ -103,9 +103,8 @@ export function PairingScreen({generation,mode,noFaceWarning,coordinator,onBack,
     }
   }
 
-  return <ScreenShell title="Add a contact" onBack={onBack} onLockNow={onLockNow}>
+  return <ScreenShell title="Add a contact" softNotice={noFaceWarning} onBack={onBack} onLockNow={onLockNow}>
     <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
-      {noFaceWarning ? <Banner message={noFaceWarning} tone="warning" /> : null}
       {seyruBridge.pairLab && <Text style={styles.accent}>USB test build · local relay only</Text>}
       {!!notice && <Banner message={notice} tone="info" onDismiss={() => setNotice('')} />}
       {view.step === 'start' && !busy && <View style={styles.card}>

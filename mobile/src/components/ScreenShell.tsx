@@ -21,6 +21,7 @@ interface ScreenShellProps {
   backLabel?: string | undefined;
   rightAction?: React.ReactNode | undefined;
   onLockNow?: (() => void) | undefined;
+  softNotice?: string | null | undefined;
   children: React.ReactNode;
 }
 
@@ -32,6 +33,7 @@ export function ScreenShell({
   backLabel = en.onboarding.backAction,
   rightAction,
   onLockNow,
+  softNotice,
   children,
 }: ScreenShellProps): React.JSX.Element {
   return (
@@ -84,6 +86,25 @@ export function ScreenShell({
             ) : null}
           </View>
         </View>
+
+        {softNotice ? (
+          <View
+            accessible
+            accessibilityLiveRegion="polite"
+            style={styles.softStrip}
+          >
+            <View style={styles.softDot} />
+            <Text
+              style={styles.softText}
+              numberOfLines={1}
+              ellipsizeMode="tail"
+              allowFontScaling
+              maxFontSizeMultiplier={1.6}
+            >
+              {softNotice}
+            </Text>
+          </View>
+        ) : null}
 
         {title ? (
           <View style={styles.titleBlock}>
@@ -161,6 +182,29 @@ const styles = StyleSheet.create({
   lockLink: {
     color: tokens.colors.mint,
     fontSize: tokens.type.small,
+    fontWeight: '600',
+  },
+  softStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: tokens.space.sm,
+    backgroundColor: '#231F16',
+    borderColor: 'rgba(255, 209, 154, 0.35)',
+    borderWidth: 1,
+    borderRadius: tokens.radius.pill,
+    paddingHorizontal: tokens.space.md,
+    paddingVertical: 6,
+  },
+  softDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: tokens.colors.warning,
+  },
+  softText: {
+    flex: 1,
+    color: tokens.colors.warning,
+    fontSize: 13,
     fontWeight: '600',
   },
   titleBlock: {

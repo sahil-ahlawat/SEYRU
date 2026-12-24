@@ -1,8 +1,8 @@
 import {DeviceAccess} from './DeviceAccess';
 import React, { useState } from 'react';
-import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
-import { Banner } from '../components/Banner';
+import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { Button } from '../components/Button';
+import { FaceGuardGraphic } from '../components/PrivacyInfographics';
 import { ScreenShell } from '../components/ScreenShell';
 import { en } from '../i18n/en';
 import { tokens } from '../theme/tokens';
@@ -24,6 +24,7 @@ interface PrivacySettingsScreenProps {
     value: boolean,
   ) => void;
   onOpenPolicy: (topic: 'privacy' | 'terms' | 'safety' | 'help') => void;
+  onOpenPrivacyTour?: () => void;
   onEraseIdentity: () => void;
   onBack: () => void;
   onLockNow: () => void;
@@ -42,6 +43,7 @@ export function PrivacySettingsScreen({
   onChangeMode,
   onTogglePreference,
   onOpenPolicy,
+  onOpenPrivacyTour,
   onEraseIdentity,
   onBack,
   onLockNow,
@@ -51,12 +53,36 @@ export function PrivacySettingsScreen({
   return (
     <ScreenShell
       title={en.settings.title}
+      softNotice={noFaceWarning}
       onBack={onBack}
       backLabel={en.settings.backLabel}
       onLockNow={onLockNow}
     >
       <ScrollView contentContainerStyle={styles.scroll} showsVerticalScrollIndicator={false}>
-        {noFaceWarning ? <Banner message={noFaceWarning} tone="warning" /> : null}
+        {onOpenPrivacyTour ? (
+          <Pressable
+            testID="settings-privacy-tour-card"
+            accessibilityRole="button"
+            accessibilityLabel="Privacy Shield Tour. Explore all 6 protections."
+            onPress={onOpenPrivacyTour}
+            style={({ pressed }) => [
+              styles.tourCard,
+              { opacity: pressed ? 0.85 : 1 },
+            ]}
+          >
+            <View style={styles.tourGraphic}>
+              <FaceGuardGraphic size={64} />
+            </View>
+            <View style={styles.tourCopy}>
+              <Text style={styles.tourTag}>PRIVACY SHIELD TOUR</Text>
+              <Text style={styles.cardTitle}>How Seyru protects you</Text>
+              <Text style={styles.cardBody}>
+                Explore all 6 protections in quick visual slides.
+              </Text>
+            </View>
+            <Text style={styles.tourChevron}>›</Text>
+          </Pressable>
+        ) : null}
         <View style={styles.card}>
           <Text style={styles.cardTitle}>
             {en.settings.viewerGuardCard} ·{' '}
@@ -232,6 +258,35 @@ const styles = StyleSheet.create({
   scroll: {
     gap: tokens.space.md,
     paddingBottom: tokens.space.xl,
+  },
+  tourCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: tokens.space.md,
+    backgroundColor: tokens.colors.mintSubtle,
+    borderColor: tokens.colors.mintBorder,
+    borderWidth: 1,
+    borderRadius: tokens.radius.panel,
+    padding: tokens.space.base,
+  },
+  tourGraphic: {
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  tourCopy: {
+    flex: 1,
+    gap: 2,
+  },
+  tourTag: {
+    color: tokens.colors.mint,
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 1.1,
+  },
+  tourChevron: {
+    color: tokens.colors.mint,
+    fontSize: 24,
+    fontWeight: '600',
   },
   card: {
     backgroundColor: tokens.colors.surface,

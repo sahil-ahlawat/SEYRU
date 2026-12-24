@@ -10,7 +10,9 @@ export type GuardState = 'LOCKED' | 'AUTH_PENDING' | 'CHECKING' | 'VISIBLE';
 
 export type OnboardingStep =
   | 'welcome'
+  | 'privacy_tour'
   | 'consent'
+  | 'permissions'
   | 'mode_select'
   | 'camera_disclosure'
   | 'complete';

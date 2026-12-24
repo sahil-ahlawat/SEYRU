@@ -1,4 +1,6 @@
 import {DeviceAccess} from './DeviceAccess';
+import {PermissionIntroScreen} from './PermissionIntroScreen';
+import {PrivacyTourScreen} from './PrivacyTourScreen';
 import React, { useEffect } from 'react';
 import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { Button } from '../components/Button';
@@ -58,14 +60,37 @@ export function OnboardingScreen({
     }
   }, [step, capabilities.biometricAvailable, capabilities.frontCameraAvailable, selectedMode, onSelectMode]);
 
+  if (step === 'privacy_tour') {
+    return (
+      <PrivacyTourScreen
+        onDone={() => onSetStep('consent')}
+        onBack={() => onSetStep('welcome')}
+        ctaLabel="Continue to setup"
+      />
+    );
+  }
+
+  if (step === 'permissions') {
+    return (
+      <PermissionIntroScreen
+        mode={selectedMode}
+        capabilities={capabilities}
+        busy={busy}
+        onRefreshAccess={onRefreshAccess}
+        onComplete={() => onSetStep('mode_select')}
+        onBack={() => onSetStep('consent')}
+      />
+    );
+  }
+
   return (
     <ScreenShell
       showMark
       onBack={
         step === 'consent'
-          ? () => onSetStep('welcome')
+          ? () => onSetStep('privacy_tour')
           : step === 'mode_select'
-            ? () => onSetStep('consent')
+            ? () => onSetStep('permissions')
             : step === 'camera_disclosure'
               ? () => onSetStep('mode_select')
               : undefined
@@ -100,6 +125,13 @@ export function OnboardingScreen({
                 testID="onboarding-setup-btn"
                 variant="primary"
                 title="Create private profile"
+                onPress={() => onSetStep('privacy_tour')}
+              />
+              <Button
+                testID="onboarding-skip-tour"
+                compact
+                variant="ghost"
+                title="Skip tour & go to setup"
                 onPress={() => onSetStep('consent')}
               />
             </View>
@@ -158,7 +190,7 @@ export function OnboardingScreen({
               variant="primary"
               disabled={!acceptedTerms}
               title={en.onboarding.continueAction}
-              onPress={() => onSetStep('mode_select')}
+              onPress={() => onSetStep('permissions')}
             />
           </View>
         ) : null}
@@ -325,6 +357,7 @@ const styles = StyleSheet.create({
   },
   bottomCta: {
     paddingTop: tokens.space.base,
+    gap: tokens.space.sm,
   },
   section: {
     gap: tokens.space.base,

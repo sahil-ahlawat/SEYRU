@@ -103,6 +103,7 @@ export function ChatScreen({
     <ScreenShell
       onBack={onBack}
       backLabel={contact.localAlias}
+      softNotice={noFaceWarning}
       onLockNow={onLockNow}
       rightAction={
         <View style={styles.callRow}>
@@ -151,10 +152,6 @@ export function ChatScreen({
         </Pressable>
         {mode === 'standard' && contact.strictestMode === 'standard' && contact.verified && !contact.identityChanged && !contact.blocked ? (
           <BrowserLink key={contact.routeId + generation} generation={generation} messages={messages} onDraft={onChangeDraft} draft={draft} />
-        ) : null}
-
-        {noFaceWarning ? (
-          <Banner message={noFaceWarning} tone="warning" />
         ) : null}
 
         {error ? (

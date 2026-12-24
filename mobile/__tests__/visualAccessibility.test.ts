@@ -11,12 +11,27 @@ import { PhotoViewerScreen } from '../src/screens/PhotoViewerScreen';
 import { CallScreen } from '../src/screens/CallScreen';
 import { ContactDetailsScreen } from '../src/screens/ContactDetailsScreen';
 import { PrivacySettingsScreen } from '../src/screens/PrivacySettingsScreen';
+import { PrivacyTourScreen } from '../src/screens/PrivacyTourScreen';
+import { PermissionIntroScreen } from '../src/screens/PermissionIntroScreen';
 import { PolicyReaderScreen } from '../src/screens/PolicyReaderScreen';
 import { tokens } from '../src/theme/tokens';
 
 jest.mock('react-native-svg', () => {
   const Mock = () => null;
-  return { __esModule: true, default: Mock, Svg: Mock, G: Mock, Path: Mock, Rect: Mock };
+  return {
+    __esModule: true,
+    default: Mock,
+    Svg: Mock,
+    G: Mock,
+    Path: Mock,
+    Rect: Mock,
+    Circle: Mock,
+    Defs: Mock,
+    Line: Mock,
+    LinearGradient: Mock,
+    RadialGradient: Mock,
+    Stop: Mock,
+  };
 });
 
 jest.mock('react-native-safe-area-context', () => {
@@ -43,6 +58,8 @@ describe('Visual & accessibility invariants across all screens (T11, P01-P10)', 
       CallScreen,
       ContactDetailsScreen,
       PrivacySettingsScreen,
+      PrivacyTourScreen,
+      PermissionIntroScreen,
       PolicyReaderScreen,
     ];
     for (const s of screens) {
@@ -116,6 +133,86 @@ describe('Visual & accessibility invariants across all screens (T11, P01-P10)', 
     const text = JSON.stringify(tree?.toJSON());
     expect(text).toContain('Chats hidden');
     expect(text).toContain('Unlock with biometrics');
+  });
+
+  test('PrivacyTourScreen, PermissionIntroScreen, and softNotice render cleanly', () => {
+    let tourTree!: renderer.ReactTestRenderer;
+    renderer.act(() => {
+      tourTree = renderer.create(
+        React.createElement(PrivacyTourScreen, {
+          onDone: jest.fn(),
+        }),
+      );
+    });
+    expect(JSON.stringify(tourTree.toJSON())).toContain('Zero-trace chats');
+    expect(JSON.stringify(tourTree.toJSON())).toContain('Skip');
+    renderer.act(() => { tourTree.unmount(); });
+
+    let permTree!: renderer.ReactTestRenderer;
+    renderer.act(() => {
+      permTree = renderer.create(
+        React.createElement(PermissionIntroScreen, {
+          mode: 'high',
+          busy: false,
+          capabilities: {
+            biometricAvailable: true,
+            biometricEnrolled: false,
+            biometricStrong: true,
+            frontCameraAvailable: true,
+            cameraPermissionGranted: false,
+            micPermissionGranted: false,
+            notificationPermissionGranted: false,
+            captureProtectionSupported: true,
+            integrityRiskSignal: false,
+            auditedProtocolLinked: true,
+          },
+          onRefreshAccess: jest.fn().mockResolvedValue(undefined),
+          onComplete: jest.fn(),
+          onBack: jest.fn(),
+        }),
+      );
+    });
+    expect(JSON.stringify(permTree.toJSON())).toContain('Fingerprint lock');
+    renderer.act(() => { permTree.unmount(); });
+
+    let settingsTree!: renderer.ReactTestRenderer;
+    renderer.act(() => {
+      settingsTree = renderer.create(
+        React.createElement(PrivacySettingsScreen, {
+          mode: 'high',
+          noFaceWarning: 'Face lost · Locking in 24s',
+          capabilities: {
+            biometricAvailable: true,
+            biometricEnrolled: true,
+            biometricStrong: true,
+            frontCameraAvailable: true,
+            cameraPermissionGranted: true,
+            micPermissionGranted: false,
+            notificationPermissionGranted: false,
+            captureProtectionSupported: true,
+            integrityRiskSignal: false,
+            auditedProtocolLinked: true,
+          },
+          onRefreshAccess: jest.fn().mockResolvedValue(undefined),
+          relayCallsDefault: true,
+          directConnectionEnabled: false,
+          pushEnabled: true,
+          reducedMotion: false,
+          hapticsEnabled: true,
+          onChangeMode: jest.fn(),
+          onTogglePreference: jest.fn(),
+          onOpenPolicy: jest.fn(),
+          onOpenPrivacyTour: jest.fn(),
+          onEraseIdentity: jest.fn(),
+          onBack: jest.fn(),
+          onLockNow: jest.fn(),
+        }),
+      );
+    });
+    const settingsJson = JSON.stringify(settingsTree.toJSON());
+    expect(settingsJson).toContain('PRIVACY SHIELD TOUR');
+    expect(settingsJson).toContain('Face lost · Locking in 24s');
+    renderer.act(() => { settingsTree.unmount(); });
   });
 
   test('layout & surface tokens satisfy dark ink and 48dp touch targets', () => {

@@ -167,6 +167,10 @@ jobs:
               time.sleep(1)
           width,height = map(int,re.findall(r'(\d+)x(\d+)',shell('wm','size'))[-1])
           tap(find('Create private profile',True))
+          # Verify full-screen Privacy Tour slider appears, then skip to consent
+          skip_tour = find('privacy-tour-skip',False)
+          print('Verified Privacy Tour slider; skipping to consent')
+          tap(skip_tour)
           # Android 16 may expose partially clipped controls under the navigation bar.
           shell('input','swipe',width//2,int(height*.76),width//2,int(height*.25),500)
           time.sleep(1)
@@ -179,25 +183,50 @@ jobs:
               assert button['enabled']=='true', button
               print('Consent granted. Continue bounds',button['bounds'],width,height)
               tap(button)
-              if any(n.get('resource-id')=='enroll-biometrics' for n in tree()):
+              if any(n.get('resource-id') in ('perm-intro-biometric-skip','perm-intro-biometric-cta','enroll-biometrics') for n in tree()):
                   break
               if not any(n.get('resource-id')=='onboarding-consent-continue' for n in tree()):
                   break
               shell('input','swipe',width//2,int(height*.76),width//2,int(height*.25),500)
               time.sleep(1)
+          # Walk through single-screen Permission Intro slider (biometric -> camera -> microphone -> notifications)
+          for step_try in range(25):
+              nodes = tree()
+              ids = {n.get('resource-id','').split('/')[-1]: n for n in nodes}
+              if 'enroll-biometrics' in ids:
+                  print('Reached mode_select after permission intro slider')
+                  break
+              if 'permission_allow_foreground_only_button' in ids:
+                  print('Allowing foreground runtime permission prompt')
+                  tap(ids['permission_allow_foreground_only_button'])
+                  continue
+              if 'permission_allow_button' in ids:
+                  print('Allowing runtime permission prompt')
+                  tap(ids['permission_allow_button'])
+                  continue
+              acted = False
+              for key in ('perm-intro-biometric-skip','perm-intro-camera-skip','perm-intro-microphone-skip','perm-intro-notifications-skip'):
+                  if key in ids:
+                      print('Advancing permission intro via', key)
+                      tap(ids[key])
+                      acted = True
+                      break
+              if not acted:
+                  time.sleep(.8)
           find('Set up fingerprint')
           for label in ('Camera','Microphone','Notifications'):
               assert find(label,True)['checkable']=='true', label
           for _ in range(3):
               shell('input','swipe',width//2,int(height*.32),width//2,int(height*.83),400)
           camera = find('Camera',True)
-          if int(re.findall(r'\d+',camera['bounds'])[-1]) > height*.90:
-              shell('input','swipe',width//2,int(height*.74),width//2,int(height*.51),600)
-              camera = find('Camera')
-          tap(camera)
-          tap(find('permission_allow_foreground_only_button'))
+          if camera['checked'] != 'true':
+              if int(re.findall(r'\d+',camera['bounds'])[-1]) > height*.90:
+                  shell('input','swipe',width//2,int(height*.74),width//2,int(height*.51),600)
+                  camera = find('Camera')
+              tap(camera)
+              tap(find('permission_allow_foreground_only_button'))
           assert find('Camera')['checked']=='true'
-          print('Camera permission granted via Android prompt and switch updated')
+          print('Camera permission verified checked on mode_select')
           for _ in range(3):
               shell('input','swipe',width//2,int(height*.32),width//2,int(height*.83),400)
           def check_navigation(button_id):

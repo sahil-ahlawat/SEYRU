@@ -20,6 +20,7 @@ import { PhotoViewerScreen } from './screens/PhotoViewerScreen';
 import { CallScreen } from './screens/CallScreen';
 import { ContactDetailsScreen } from './screens/ContactDetailsScreen';
 import { PrivacySettingsScreen } from './screens/PrivacySettingsScreen';
+import { PrivacyTourScreen } from './screens/PrivacyTourScreen';
 import { PolicyReaderScreen } from './screens/PolicyReaderScreen';
 
 function toErrorPayload(err: unknown): NativeErrorPayload {
@@ -67,8 +68,10 @@ export function App(): React.JSX.Element {
   const setupBusy = useRef(false);
   const [resume, setResume] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [privacyTourOpen, setPrivacyTourOpen] = useState(false);
   const lockNow = useCallback(
     async (reason: string) => {
+      setPrivacyTourOpen(false);
       syncRef.current?.stopForeground();
       try {
         if (seyruBridge.isAvailable) {
@@ -188,6 +191,10 @@ export function App(): React.JSX.Element {
         state.route.name === 'settings' ||
         state.route.name === 'policy'
       ) {
+        if (state.route.name === 'settings' && privacyTourOpen) {
+          setPrivacyTourOpen(false);
+          return true;
+        }
         dispatch({
           type: 'NAVIGATE',
           route: state.identityInitialized
@@ -205,7 +212,7 @@ export function App(): React.JSX.Element {
       return false;
     });
     return () => sub.remove();
-  }, [state.guard.state, state.identityInitialized, state.route]);
+  }, [privacyTourOpen, state.guard.state, state.identityInitialized, state.route]);
 
   useEffect(() => {
     const coordinator = syncRef.current;
@@ -375,7 +382,7 @@ export function App(): React.JSX.Element {
     state.guard.mode !== 'standard' &&
     noFaceRemainingMs < 30_000 &&
     noFaceRemainingMs > 0
-      ? `Face not detected — locking in ${Math.ceil(noFaceRemainingMs / 1000)}s. Look at the front camera to stay unlocked.`
+      ? `Face lost · Locking in ${Math.ceil(noFaceRemainingMs / 1000)}s`
       : null;
 
   const inboxContacts: OpaqueContactSummary[] = state.contacts.map(c =>
@@ -429,6 +436,15 @@ export function App(): React.JSX.Element {
     }
 
     if (r.name === 'settings' && (state.guard.state === 'VISIBLE' || state.settingsUnlocked)) {
+      if (privacyTourOpen) {
+        return (
+          <PrivacyTourScreen
+            onDone={() => setPrivacyTourOpen(false)}
+            onBack={() => setPrivacyTourOpen(false)}
+            ctaLabel="Done"
+          />
+        );
+      }
       return (
         <PrivacySettingsScreen
           onRefreshAccess={refreshAccess}
@@ -452,6 +468,7 @@ export function App(): React.JSX.Element {
           onOpenPolicy={(topic) =>
             dispatch({ type: 'NAVIGATE', route: { name: 'policy', topic } })
           }
+          onOpenPrivacyTour={() => setPrivacyTourOpen(true)}
           onEraseIdentity={() => {
             void handleEraseIdentity();
           }}

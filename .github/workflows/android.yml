@@ -160,21 +160,41 @@ jobs:
                   if nodes and scroll and attempt > 0:
                       shell('input','swipe',width//2,int(height*.78),width//2,int(height*.32),400)
                   time.sleep(.6)
-              raise RuntimeError('Missing UI '+value+' '+str([(n.get('resource-id'),n.get('text')) for n in nodes][-20:]))
+              raise RuntimeError('Missing UI '+value+' '+str([(n.get('resource-id'),n.get('text'),n.get('checked'),n.get('bounds')) for n in nodes][-20:]))
           def tap(n):
               x,y,r,b = map(int,re.findall(r'\d+',n['bounds']))
               shell('input','tap',(x+r)//2,(y+b)//2)
               time.sleep(1)
           width,height = map(int,re.findall(r'(\d+)x(\d+)',shell('wm','size'))[-1])
           tap(find('Create private profile',True))
-          tap(find('I confirm',True))
-          tap(find('Continue',True))
+          # Android 16 may expose partially clipped controls under the navigation bar.
+          shell('input','swipe',width//2,int(height*.76),width//2,int(height*.25),500)
+          time.sleep(1)
+          consent = find('I confirm',True)
+          if consent['checked'] != 'true':
+              tap(consent)
+          assert find('I confirm')['checked']=='true', 'Consent switch did not activate'
+          for attempt in range(3):
+              button = find('onboarding-consent-continue',True)
+              assert button['enabled']=='true', button
+              print('Consent granted. Continue bounds',button['bounds'],width,height)
+              tap(button)
+              if any(n.get('resource-id')=='enroll-biometrics' for n in tree()):
+                  break
+              if not any(n.get('resource-id')=='onboarding-consent-continue' for n in tree()):
+                  break
+              shell('input','swipe',width//2,int(height*.76),width//2,int(height*.25),500)
+              time.sleep(1)
           find('Set up fingerprint')
           for label in ('Camera','Microphone','Notifications'):
               assert find(label,True)['checkable']=='true', label
           for _ in range(3):
               shell('input','swipe',width//2,int(height*.32),width//2,int(height*.83),400)
-          tap(find('Camera',True))
+          camera = find('Camera',True)
+          if int(re.findall(r'\d+',camera['bounds'])[-1]) > height*.90:
+              shell('input','swipe',width//2,int(height*.74),width//2,int(height*.51),600)
+              camera = find('Camera')
+          tap(camera)
           tap(find('permission_allow_foreground_only_button'))
           assert find('Camera')['checked']=='true'
           print('Camera permission granted via Android prompt and switch updated')

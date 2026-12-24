@@ -211,6 +211,10 @@ jobs:
                       tap(ids[key])
                       acted = True
                       break
+              if not acted and 'perm-intro-notifications-cta' in ids:
+                  print('Finishing permission intro via perm-intro-notifications-cta')
+                  tap(ids['perm-intro-notifications-cta'])
+                  acted = True
               if not acted:
                   time.sleep(.8)
           find('Set up fingerprint')

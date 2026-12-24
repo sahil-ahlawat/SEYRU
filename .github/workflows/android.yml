@@ -200,12 +200,28 @@ jobs:
           print('Camera permission granted via Android prompt and switch updated')
           for _ in range(3):
               shell('input','swipe',width//2,int(height*.32),width//2,int(height*.83),400)
-          tap(find('Open security settings'))
-          assert any(n.get('package')=='com.android.settings' for n in tree()), 'Settings did not open'
-          print('Verified Android security settings opened')
+          def check_navigation(button_id):
+              time.sleep(1)
+              for attempt in range(2):
+                  btn = find(button_id,True)
+                  print('Opening',button_id,btn)
+                  assert btn['enabled']=='true'
+                  tap(btn)
+                  for _ in range(14):
+                      resumed = [l for l in shell('dumpsys','activity','activities').splitlines()
+                                 if 'ResumedActivity' in l or 'topResumedActivity' in l]
+                      if any('com.android.settings/' in l for l in resumed):
+                          print('Verified',button_id,resumed)
+                          return
+                      time.sleep(.6)
+                  nodes = tree()
+                  if any(n.get('package')=='com.android.settings' for n in nodes):
+                      print('Verified system settings UI for',button_id)
+                      return
+                  print('Current activity',resumed,[(n.get('package'),n.get('text')) for n in nodes][:20])
+                  print(shell('logcat','-d','-s','ActivityTaskManager:I','AndroidRuntime:E','ReactNativeJS:E')[-2000:])
+              raise RuntimeError('No Android Settings activity for '+button_id)
+          check_navigation('security-settings')
           shell('am','start','-W','-n','app.seyru.mobile.dev/app.seyru.mobile.MainActivity')
-          tap(find('Set up fingerprint',True))
-          activities = shell('dumpsys','activity','activities')
-          assert any('com.android.settings' in l for l in activities.splitlines() if 'ResumedActivity' in l or 'topResumedActivity' in l) or any(n.get('package')=='com.android.settings' for n in tree()), 'Enrollment did not open'
-          print('Verified enrollment opens system UI')
+          check_navigation('enroll-biometrics')
           PY

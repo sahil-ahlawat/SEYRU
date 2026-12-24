@@ -545,7 +545,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             putBoolean("frontCameraAvailable", hasFrontCam)
             putBoolean("cameraPermissionGranted", hasCamPerm)
             putBoolean("micPermissionGranted", hasMicPerm)
-            putBoolean("notificationPermissionGranted", android.os.Build.VERSION.SDK_INT < 33 || reactContext.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+            putBoolean("notificationPermissionGranted", androidx.core.app.NotificationManagerCompat.from(reactContext).areNotificationsEnabled())
             putBoolean("captureProtectionSupported", true)
             putBoolean("integrityRiskSignal", false)
             putBoolean("auditedProtocolLinked", try { SeyruCryptoProvider.isAuditedSignalLinked() } catch (_: LinkageError) { false })

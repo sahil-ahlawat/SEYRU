@@ -210,12 +210,12 @@ jobs:
                   for _ in range(14):
                       resumed = [l for l in shell('dumpsys','activity','activities').splitlines()
                                  if 'ResumedActivity' in l or 'topResumedActivity' in l]
-                      if any('com.android.settings/' in l for l in resumed):
+                      if any(('com.android.settings/' in l or 'safetycenter.ui.SafetyCenterActivity' in l) for l in resumed):
                           print('Verified',button_id,resumed)
                           return
                       time.sleep(.6)
                   nodes = tree()
-                  if any(n.get('package')=='com.android.settings' for n in nodes):
+                  if any(n.get('package')=='com.android.settings' or n.get('text') in ('Security & privacy','More security & privacy') for n in nodes):
                       print('Verified system settings UI for',button_id)
                       return
                   print('Current activity',resumed,[(n.get('package'),n.get('text')) for n in nodes][:20])

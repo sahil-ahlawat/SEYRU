@@ -25,6 +25,7 @@ export interface SeyruNativeModuleSpec {
 
   listContacts(generation: number): Promise<OpaqueContactSummary[]>;
   readonly pairLab?: boolean;
+  readonly devPairingEnabled?: boolean;
   pairDevice(op: string, payload: string, generation: number): Promise<string>;
   renameContact(routeId: string, localAlias: string, generation: number): Promise<void>;
   blockContact(routeId: string, generation: number): Promise<void>;
@@ -247,6 +248,7 @@ export class SeyruSecurityBridge {
   }
 
   get pairLab() { return this.module?.pairLab === true; }
+  get devPairingEnabled() { return this.module?.devPairingEnabled === true; }
 
   async pairDevice(op: string, payload: string, generation: number) {
     this.assertValidGeneration(generation);

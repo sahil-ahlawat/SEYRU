@@ -97,8 +97,12 @@ export function PairingScreen({generation,mode,noFaceWarning,coordinator,onBack,
     } catch (error) {
       if (pair === active.current) {
         const message = error instanceof Error ? error.message : '';
-        reset(/^(Device verification|Allow camera|No code|Choose the same|Invalid or expired)/.test(message)
-          ? message : 'Could not connect. Check both phones and try a fresh code.');
+        if (/\(503\)/.test(message)) {
+          reset('Server is still in health_only mode (HTTP 503). Enable dev_isolated on seyruu-api.varjiis.com and retry.');
+        } else {
+          reset(/^(Device verification|Allow camera|No code|Choose the same|Invalid or expired)/.test(message)
+            ? message : 'Could not connect. Check both phones and try a fresh code.');
+        }
       }
     }
   }
@@ -114,9 +118,9 @@ export function PairingScreen({generation,mode,noFaceWarning,coordinator,onBack,
         <Button title="Scan a QR code" variant="secondary" onPress={() => void begin(true)}/>
         <Text style={styles.note}>Camera frames stay on this phone. Share your code only with the person you want to add.</Text>
       </View>}
-      {view.step === 'start' && busy && <Text style={styles.body}>{scan ? mode === 'standard'
+      {view.step === 'start' && busy && <Text style={styles.body}>{scan
         ? 'Point the rear camera at their code. Scanning for 30 seconds…'
-        : 'Hold their code beside your face, facing your front camera. Keep your face visible.' : 'Connecting…'}</Text>}
+        : 'Connecting…'}</Text>}
       {view.step === 'waiting' && <>
         <Text style={styles.heading}>Scan on the other phone</Text>
         <View style={styles.frame}><Image accessibilityLabel="Temporary contact QR code" style={styles.qr}

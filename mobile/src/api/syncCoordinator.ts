@@ -127,11 +127,11 @@ export class SeyruSyncCoordinator {
   }
 
   get canPair(): boolean {
-    return this.bridge.pairLab === true || !!this.callbacks.issueVerifiedRoute;
+    return this.bridge.pairLab === true || this.bridge.devPairingEnabled === true || !!this.callbacks.issueVerifiedRoute;
   }
 
   async issuePairRoute(mode: ProtectionMode, generation: number) {
-    if (this.bridge.pairLab === true) {
+    if (this.bridge.pairLab === true || this.bridge.devPairingEnabled === true) {
       const owner = await this.bridge.pairDevice('labOwner', '{}', generation);
       return this.gateway.createRoute(owner, mode);
     }

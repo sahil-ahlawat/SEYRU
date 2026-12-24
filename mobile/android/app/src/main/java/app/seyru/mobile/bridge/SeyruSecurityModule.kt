@@ -708,7 +708,8 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
     }
 
     override fun getConstants(): MutableMap<String, Any> = mutableMapOf(
-        "pairLab" to (app.seyru.mobile.BuildConfig.DEBUG && reactContext.packageName == "app.seyru.mobile.dev.pairlab")
+        "pairLab" to (app.seyru.mobile.BuildConfig.DEBUG && reactContext.packageName == "app.seyru.mobile.dev.pairlab"),
+        "devPairingEnabled" to (app.seyru.mobile.BuildConfig.DEBUG && reactContext.packageName.startsWith("app.seyru.mobile.dev")),
     )
 
     private fun pairingQR(text: String): String {
@@ -734,7 +735,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             fun hash(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
             when (op) {
                 "labOwner" -> {
-                    require(app.seyru.mobile.BuildConfig.DEBUG && reactContext.packageName == "app.seyru.mobile.dev.pairlab")
+                    require(app.seyru.mobile.BuildConfig.DEBUG && reactContext.packageName.startsWith("app.seyru.mobile.dev"))
                     promise.resolve(fresh())
                     return
                 }
@@ -743,7 +744,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
                     val owner = currentActivity as? LifecycleOwner ?: error("no activity")
                     handler.post {
                         if (!fsm.isVisible(generation.toLong())) { promise.reject("STALE_SESSION","Unlock again"); return@post }
-                        cameraGuard.scan(owner, generation.toLong(), fsm.snapshot().mode == ProtectionMode.STANDARD) { promise.resolve(it) }
+                        cameraGuard.scan(owner, generation.toLong(), true) { promise.resolve(it) }
                     }
                     return
                 }

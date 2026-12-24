@@ -1,3 +1,4 @@
+import {DeviceAccess} from './DeviceAccess';
 import React, { useState } from 'react';
 import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { Button } from '../components/Button';
@@ -9,6 +10,7 @@ import type { DeviceCapabilities, ProtectionMode } from '../native/types';
 interface PrivacySettingsScreenProps {
   mode: ProtectionMode;
   capabilities: DeviceCapabilities;
+  onRefreshAccess: () => Promise<void>;
   relayCallsDefault: boolean;
   directConnectionEnabled: boolean;
   pushEnabled: boolean;
@@ -28,6 +30,7 @@ interface PrivacySettingsScreenProps {
 export function PrivacySettingsScreen({
   mode,
   capabilities,
+  onRefreshAccess,
   relayCallsDefault,
   directConnectionEnabled,
   pushEnabled,
@@ -134,14 +137,10 @@ export function PrivacySettingsScreen({
           </View>
         </View>
 
-        <View style={styles.card}>
-          <Text style={styles.cardTitle}>{en.settings.sensorsTitle}</Text>
-          <Text style={styles.cardBody}>
-            Biometrics: {capabilities.biometricEnrolled ? 'Enrolled' : 'Not enrolled'} · Front
-            camera: {capabilities.frontCameraAvailable ? 'Available' : 'Unavailable'} · Capture
-            guard: {capabilities.captureProtectionSupported ? 'Supported' : 'Platform limited'}
-          </Text>
-        </View>
+        <DeviceAccess capabilities={capabilities} onRefresh={onRefreshAccess}/>
+        <Text style={styles.cardBody}>
+          Front camera {capabilities.frontCameraAvailable ? 'available' : 'unavailable'} · Capture guard {capabilities.captureProtectionSupported ? 'supported' : 'limited'}
+        </Text>
 
         <View style={styles.card}>
           <Text style={styles.cardTitle}>{en.settings.accessibilityTitle}</Text>

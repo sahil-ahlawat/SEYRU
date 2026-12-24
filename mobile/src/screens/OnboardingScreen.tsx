@@ -1,3 +1,4 @@
+import {DeviceAccess} from './DeviceAccess';
 import React from 'react';
 import { ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
 import { Button } from '../components/Button';
@@ -17,8 +18,7 @@ interface OnboardingScreenProps {
   step: OnboardingStep;
   acceptedTerms: boolean;
   busy: boolean;
-  alerts: boolean;
-  onAlerts: (enabled: boolean) => void;
+  onRefreshAccess: () => Promise<void>;
   selectedMode: ProtectionMode;
   capabilities: DeviceCapabilities;
   error: NativeErrorPayload | null;
@@ -27,7 +27,6 @@ interface OnboardingScreenProps {
   onSelectMode: (mode: ProtectionMode) => void;
   onCompleteSetup: () => void;
   onOpenPolicy: (topic: 'privacy' | 'terms') => void;
-  onOpenDeviceSettings: () => void;
   onDismissError: () => void;
 }
 
@@ -35,8 +34,7 @@ export function OnboardingScreen({
   step,
   acceptedTerms,
   busy,
-  alerts,
-  onAlerts,
+  onRefreshAccess,
   selectedMode,
   capabilities,
   error,
@@ -45,7 +43,6 @@ export function OnboardingScreen({
   onSelectMode,
   onCompleteSetup,
   onOpenPolicy,
-  onOpenDeviceSettings,
   onDismissError,
 }: OnboardingScreenProps): React.JSX.Element {
   const needsCameraDisclosure = selectedMode === 'high' || selectedMode === 'maximum';
@@ -64,6 +61,7 @@ export function OnboardingScreen({
       }
     >
       <ScrollView
+        key={step}
         contentContainerStyle={styles.scroll}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
@@ -160,21 +158,7 @@ export function OnboardingScreen({
               {en.onboarding.modeTitle}
             </Text>
 
-            {!capabilities.biometricEnrolled ? (
-              <View style={[styles.card, styles.warnCard]}>
-                <Text style={styles.cardTitle} allowFontScaling maxFontSizeMultiplier={2.0}>
-                  {en.onboarding.biometricMissingTitle}
-                </Text>
-                <Text style={styles.cardBody} allowFontScaling maxFontSizeMultiplier={2.0}>
-                  {en.onboarding.biometricMissingBody}
-                </Text>
-                <Button
-                  variant="secondary"
-                  title={en.onboarding.openDeviceSettings}
-                  onPress={onOpenDeviceSettings}
-                />
-              </View>
-            ) : null}
+            <DeviceAccess capabilities={capabilities} onRefresh={onRefreshAccess} busy={busy}/>
 
             {(
               [
@@ -235,12 +219,6 @@ export function OnboardingScreen({
             })}
 
             <Button
-              compact
-              variant="ghost"
-              title={alerts ? 'Notifications enabled for setup · Turn off' : 'Allow notifications during setup (optional)'}
-              onPress={() => onAlerts(!alerts)}
-            />
-            <Button
               testID="onboarding-mode-continue"
               variant="primary"
               disabled={busy || !capabilities.biometricEnrolled || (needsCameraDisclosure && !capabilities.frontCameraAvailable)}
@@ -276,7 +254,7 @@ export function OnboardingScreen({
               testID="onboarding-complete-btn"
               variant="primary"
               disabled={busy}
-              title={busy ? 'Follow the device prompt…' : 'Allow camera and scan face'}
+              title={busy ? 'Follow the device prompt…' : capabilities.cameraPermissionGranted ? 'Continue to face check' : 'Allow camera and scan face'}
               onPress={onCompleteSetup}
             />
             <Button variant="ghost" disabled={busy} title="Choose another mode" onPress={() => onSetStep('mode_select')} />

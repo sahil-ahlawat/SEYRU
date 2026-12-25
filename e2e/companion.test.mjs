@@ -20,6 +20,8 @@ test('Standalone PWA crypto, Seyru ID derivation, and low-bandwidth SDP tuning w
     location: { origin: 'https://seyru.varjiis.com' },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
   });
+  ctx.window = ctx;
+  vm.runInContext(file('qr.js'), ctx);
   vm.runInContext(file('app.js'), ctx);
   const api = ctx.__seyruWeb;
   assert.ok(api, 'Expected standalone PWA helpers exported');
@@ -47,4 +49,25 @@ test('Standalone PWA crypto, Seyru ID derivation, and low-bandwidth SDP tuning w
   assert.match(tuned, /usedtx=1/);
   assert.match(tuned, /maxaveragebitrate=24000/);
   assert.match(tuned, /b=AS:140/);
+
+  // 4. QR canvas rendering actually draws dark modules via window.QRCode (never blank white square)
+  let darkRects = 0;
+  let bgRects = 0;
+  const mockCanvas = {
+    width: 0,
+    height: 0,
+    style: {},
+    getContext: () => ({
+      fillStyle: '',
+      fillRect() {
+        if (this.fillStyle === '#ffffff') bgRects += 1;
+        else darkRects += 1;
+      },
+    }),
+  };
+  const drew = api.drawQr(mockCanvas, 'SEYRU2.abc123.def456.key789');
+  assert.equal(drew, true);
+  assert.equal(bgRects, 1);
+  assert.ok(darkRects > 100, `Expected >100 QR dark modules drawn, got ${darkRects}`);
+  assert.ok(mockCanvas.width >= 150 && mockCanvas.height === mockCanvas.width);
 });

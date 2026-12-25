@@ -641,24 +641,34 @@
   }
 
   function drawQr(canvas, text) {
-    if (typeof qrcode !== 'function') return;
-    const qr = qrcode(0, 'M');
+    const QRCtor = typeof QRCode === 'function' ? QRCode : (typeof window !== 'undefined' ? window.QRCode : null);
+    if (!QRCtor || !canvas) return false;
+    // QRErrorCorrectLevel in bundled qr.js: L=1, M=0, Q=3, H=2
+    const qr = new QRCtor(0, 0);
     qr.addData(text);
     qr.make();
     const count = qr.getModuleCount();
-    const scale = Math.max(2, Math.floor(220 / (count + 8)));
-    const size = (count + 8) * scale;
+    const quiet = 4;
+    const scale = Math.max(3, Math.floor(240 / (count + quiet * 2)));
+    const size = (count + quiet * 2) * scale;
     canvas.width = size;
     canvas.height = size;
+    if (canvas.style) {
+      canvas.style.width = '240px';
+      canvas.style.height = '240px';
+      canvas.style.imageRendering = 'pixelated';
+    }
     const ctx = canvas.getContext('2d');
+    if (!ctx) return false;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, size, size);
     ctx.fillStyle = '#071719';
     for (let r = 0; r < count; r++) {
       for (let c = 0; c < count; c++) {
-        if (qr.isDark(r, c)) ctx.fillRect((c + 4) * scale, (r + 4) * scale, scale, scale);
+        if (qr.isDark(r, c)) ctx.fillRect((c + quiet) * scale, (r + quiet) * scale, scale, scale);
       }
     }
+    return true;
   }
 
   // ---- Profile sync ----
@@ -995,7 +1005,7 @@
 
   // Expose minimal pure helpers for automated testing
   if (typeof globalThis !== 'undefined') {
-    globalThis.__seyruWeb = { normalizeShortId, deriveFromShortCode, sealJson, openJson, tuneSdp, newShortId };
+    globalThis.__seyruWeb = { normalizeShortId, deriveFromShortCode, sealJson, openJson, tuneSdp, newShortId, drawQr };
   }
 
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {

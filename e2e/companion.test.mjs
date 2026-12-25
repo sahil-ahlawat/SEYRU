@@ -94,4 +94,15 @@ test('Standalone PWA crypto, Seyru ID derivation, and low-bandwidth SDP tuning w
   }, 'SEYRU3.SRY-7K4M9-P2X8Q');
   assert.equal(drew3, true);
   assert.ok(qr3Dark > 50);
+
+  // 7. Standalone PWA speaks exact seyru-mux-v1 protocol (hello -> subscribe -> ack by channel)
+  assert.equal(api.buildMuxHello().type, 'hello');
+  assert.equal(api.buildMuxHello().version, 1);
+  const sub = api.buildMuxSubscribe([{ routeId: 'r1', readCapability: 'rc', afterSeq: 0, liveActive: true }], 'sub-1');
+  assert.equal(sub.type, 'subscribe');
+  assert.equal(sub.subscriptions.length, 1);
+  assert.equal(sub.subscriptions[0].routeId, 'r1');
+  const ack = api.buildMuxAck('ch-9', ['d1'], 'ack-1');
+  assert.equal(ack.type, 'ack');
+  assert.equal(ack.channel, 'ch-9');
 });

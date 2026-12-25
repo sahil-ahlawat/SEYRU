@@ -367,19 +367,24 @@ const styles = StyleSheet.create({
     paddingVertical: tokens.space.sm,
   },
   bubble: {
-    maxWidth: '86%',
-    borderRadius: tokens.radius.bubble,
-    paddingHorizontal: tokens.space.base,
-    paddingVertical: tokens.space.md,
-    gap: tokens.space.xs,
+    maxWidth: '82%',
+    borderRadius: 18,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    gap: 4,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   inBubble: {
     alignSelf: 'flex-start',
-    backgroundColor: tokens.colors.surface,
+    backgroundColor: '#12292d',
+    borderColor: 'rgba(166, 242, 206, 0.12)',
+    borderBottomLeftRadius: 5,
   },
   outBubble: {
     alignSelf: 'flex-end',
-    backgroundColor: tokens.colors.mint,
+    backgroundColor: '#0d4a3a',
+    borderColor: 'rgba(47, 210, 154, 0.28)',
+    borderBottomRightRadius: 5,
   },
   inText: {
     color: tokens.colors.text,
@@ -387,7 +392,7 @@ const styles = StyleSheet.create({
     lineHeight: 22,
   },
   outText: {
-    color: tokens.colors.onMint,
+    color: '#eef7f4',
     fontSize: tokens.type.body,
     lineHeight: 22,
   },
@@ -396,13 +401,13 @@ const styles = StyleSheet.create({
     fontSize: tokens.type.small,
   },
   outMuted: {
-    color: tokens.colors.onMint,
+    color: '#a6f2ce',
     fontSize: tokens.type.small,
   },
   statusTag: {
-    color: tokens.colors.onMint,
+    color: '#a6f2ce',
     fontSize: 11,
-    opacity: 0.75,
+    opacity: 0.85,
     alignSelf: 'flex-end',
   },
   composerRow: {

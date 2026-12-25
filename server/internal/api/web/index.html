@@ -59,16 +59,24 @@
 
     <div id="chat-active" class="chat-active" hidden>
       <div class="chat-head">
-        <button id="btn-back-list" class="outline sm mobile-only">‹</button>
+        <button id="btn-back-list" class="icon-circle mobile-only" aria-label="Back to chats">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+        </button>
         <div id="peer-avatar" class="avatar">?</div>
         <div class="peer-meta">
           <b id="peer-name">Contact</b>
           <span id="peer-sub" class="tiny">End-to-end encrypted</span>
         </div>
         <div class="chat-actions">
-          <button id="btn-call-audio" class="outline sm" title="Voice call">Call</button>
-          <button id="btn-call-video" class="outline sm" title="Video call">Video</button>
-          <button id="btn-delete-chat" class="danger-ghost sm" title="Delete chat">Delete</button>
+          <button id="btn-call-audio" class="icon-circle" title="Voice call" aria-label="Voice call">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.9.33 1.78.63 2.63a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.45-1.2a2 2 0 0 1 2.11-.45c.85.3 1.73.51 2.63.63A2 2 0 0 1 22 16.92z"/></svg>
+          </button>
+          <button id="btn-call-video" class="icon-circle" title="Video call" aria-label="Video call">
+            <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg>
+          </button>
+          <button id="btn-delete-chat" class="icon-circle danger" title="Delete chat" aria-label="Delete chat">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+          </button>
         </div>
       </div>
 
@@ -77,15 +85,21 @@
       <div id="attach-preview" class="attach-preview" hidden>
         <span id="attach-label"></span>
         <label class="tiny"><input id="attach-once" type="checkbox"> View once</label>
-        <button id="attach-cancel" class="outline sm">×</button>
+        <button id="attach-cancel" class="icon-circle sm" aria-label="Cancel attachment">×</button>
       </div>
 
       <div class="composer">
-        <input id="file-input" type="file" hidden accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx">
-        <button id="btn-attach" class="outline icon-btn" title="Attach file or photo">+</button>
-        <button id="btn-mic" class="outline icon-btn" title="Record voice note">Mic</button>
-        <input id="msg-input" placeholder="Message…" maxlength="4000" autocomplete="off" spellcheck="false">
-        <button id="btn-send" class="primary send-btn">Send</button>
+        <div class="composer-pill">
+          <input id="file-input" type="file" hidden accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx">
+          <button id="btn-attach" class="icon-flat" title="Attach file or photo" aria-label="Attach">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+          </button>
+          <input id="msg-input" placeholder="Message" maxlength="4000" autocomplete="off" spellcheck="false">
+          <button id="btn-mic" class="icon-flat" title="Record voice note" aria-label="Record voice note">Mic</button>
+        </div>
+        <button id="btn-send" class="send-circle" aria-label="Send message" title="Send">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+        </button>
       </div>
     </div>
   </section>

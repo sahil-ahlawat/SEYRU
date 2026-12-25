@@ -257,6 +257,11 @@
     }
   }
 
+  const formatTime = (ts) => {
+    const d = ts ? new Date(ts) : new Date();
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  };
+
   function renderApp() {
     if (!state) {
       $('welcome').hidden = false;
@@ -275,18 +280,22 @@
     const av = document.createElement('div');
     av.className = 'avatar';
     renderAvatar(av, state.profile.displayName || 'You', state.profile.photoDataUri);
-    const txt = document.createElement('span');
+    const txtWrap = document.createElement('div');
+    txtWrap.className = 'me-meta';
+    const txt = document.createElement('b');
     txt.textContent = state.profile.displayName || 'Anonymous identity';
-    me.append(av, txt);
+    const subMe = document.createElement('small');
+    subMe.textContent = state.handle?.code ? state.handle.code : 'Tap Profile to customize';
+    txtWrap.append(txt, subMe);
+    me.append(av, txtWrap);
 
     // Contacts
     const list = $('contact-list');
     list.replaceChildren();
     if (state.contacts.length === 0) {
-      const empty = document.createElement('p');
-      empty.className = 'tiny';
-      empty.style.padding = '20px 16px';
-      empty.textContent = 'No contacts yet. Tap + Add to share a Seyru ID or QR code.';
+      const empty = document.createElement('div');
+      empty.className = 'empty-list';
+      empty.innerHTML = '<b>No chats yet</b><span>Tap <strong>+ Add</strong> to share your permanent Seyru ID or scan a QR code.</span>';
       list.append(empty);
     }
     for (const c of state.contacts) {
@@ -297,11 +306,29 @@
       renderAvatar(avEl, c.alias, c.peerPhoto);
       const meta = document.createElement('div');
       meta.className = 'meta';
+      const top = document.createElement('div');
+      top.className = 'row-top';
       const title = document.createElement('b');
       title.textContent = c.peerName && c.peerName !== c.alias ? `${c.alias} (~${c.peerName})` : c.alias;
+      const last = (c.messages || []).slice(-1)[0];
+      const time = document.createElement('span');
+      time.className = 'row-time';
+      time.textContent = last?.ts ? formatTime(last.ts) : '';
+      top.append(title, time);
+      const bottom = document.createElement('div');
+      bottom.className = 'row-bottom';
       const sub = document.createElement('small');
-      sub.textContent = c.unread ? `${c.unread} new` : 'Encrypted';
-      meta.append(title, sub);
+      sub.textContent = last
+        ? (last.out ? 'You: ' : '') + (last.kind === 'media' ? 'Attachment' : String(last.text || ''))
+        : 'End-to-end encrypted';
+      bottom.append(sub);
+      if (c.unread > 0) {
+        const badge = document.createElement('span');
+        badge.className = 'unread-badge';
+        badge.textContent = c.unread > 99 ? '99+' : String(c.unread);
+        bottom.append(badge);
+      }
+      meta.append(top, bottom);
       row.append(avEl, meta);
       row.onclick = () => openChat(c.routeId);
       list.append(row);
@@ -315,7 +342,7 @@
         $('chat-active').hidden = false;
         renderAvatar($('peer-avatar'), c.alias, c.peerPhoto);
         $('peer-name').textContent = c.alias;
-        $('peer-sub').textContent = c.peerName && c.peerName !== c.alias ? `~${c.peerName} · E2EE` : 'End-to-end encrypted';
+        $('peer-sub').textContent = c.peerName && c.peerName !== c.alias ? `~${c.peerName} · Encrypted` : 'End-to-end encrypted';
         renderMessages(c);
         return;
       }
@@ -328,9 +355,18 @@
   function renderMessages(c) {
     const box = $('messages');
     box.replaceChildren();
+    if (!(c.messages || []).length) {
+      const intro = document.createElement('div');
+      intro.className = 'enc-banner';
+      intro.textContent = 'Messages, media, voice notes, and calls are end-to-end encrypted. Say hi!';
+      box.append(intro);
+      return;
+    }
     for (const m of c.messages || []) {
       const art = document.createElement('div');
       art.className = 'bubble' + (m.out ? ' out' : '');
+      const body = document.createElement('div');
+      body.className = 'bubble-body';
       if (m.kind === 'media' && m.objectUrl) {
         if (m.mime.startsWith('image/')) {
           const img = document.createElement('img');
@@ -345,33 +381,41 @@
               renderMessages(c);
             }, 10000);
           }
-          art.append(img);
+          body.append(img);
         } else if (m.mime.startsWith('audio/')) {
           const audio = document.createElement('audio');
           audio.controls = true;
           audio.src = m.objectUrl;
-          art.append(audio);
+          body.append(audio);
         } else if (m.mime.startsWith('video/')) {
           const video = document.createElement('video');
           video.controls = true;
           video.src = m.objectUrl;
-          art.append(video);
+          body.append(video);
         } else {
           const a = document.createElement('a');
           a.href = m.objectUrl;
           a.download = m.name || 'attachment';
           a.textContent = `Download ${m.name || 'file'}`;
-          art.append(a);
+          body.append(a);
         }
       } else {
-        art.textContent = m.text || '';
+        body.textContent = m.text || '';
       }
+      const meta = document.createElement('div');
+      meta.className = 'bubble-meta';
+      const tm = document.createElement('span');
+      tm.className = 'bubble-time';
+      tm.textContent = formatTime(m.ts);
+      meta.append(tm);
       if (m.out) {
         const st = document.createElement('span');
-        st.className = 'status';
-        st.textContent = m.status || 'sent';
-        art.append(st);
+        st.className = 'bubble-tick' + (m.status === 'delivered' ? ' delivered' : m.status === 'failed' ? ' failed' : '');
+        st.textContent = m.status === 'delivered' ? '✓✓' : m.status === 'failed' ? '!' : m.status === 'sending' ? '·' : '✓';
+        st.title = m.status || 'sent';
+        meta.append(st);
       }
+      art.append(body, meta);
       box.append(art);
     }
     box.scrollTop = box.scrollHeight;
@@ -385,8 +429,36 @@
     renderApp();
   }
 
-  function connectMux() {
-    if (!state) return;
+  let muxHeartbeat = null;
+  let muxRetry = 0;
+  let muxReqId = 0;
+  let muxLastTraffic = 0;
+  const routeToChannel = new Map();
+  const channelToRoute = new Map();
+
+  const buildMuxHello = () => ({ type: 'hello', version: 1 });
+  const buildMuxSubscribe = (routes, reqId) => ({
+    type: 'subscribe',
+    requestId: reqId,
+    subscriptions: routes,
+  });
+  const buildMuxAck = (channel, deliveryIds, reqId) => ({
+    type: 'ack',
+    requestId: reqId,
+    channel,
+    deliveryIds,
+  });
+
+  function setConnStatus(label, isWarn = false, isOnline = false) {
+    const el = $('conn-pill');
+    if (!el) return;
+    el.textContent = label;
+    el.classList.toggle('warn', isWarn);
+    el.classList.toggle('online', isOnline);
+  }
+
+  function desiredMuxRoutes() {
+    if (!state) return [];
     const routes = [];
     const seen = new Set();
     if (state.handle?.inboxRouteId && state.handle?.inboxReadCap) {
@@ -408,42 +480,98 @@
         liveActive: true,
       });
     }
+    return routes;
+  }
+
+  function connectMux() {
+    if (!state) return;
+    const routes = desiredMuxRoutes();
     if (!routes.length) {
-      $('conn-pill').textContent = 'Ready';
-      $('conn-pill').classList.remove('warn');
+      setConnStatus('Ready', false, false);
       return;
     }
-    if (mux) { try { mux.close(); } catch {} }
     clearTimeout(muxTimer);
-    $('conn-pill').textContent = 'Connecting…';
-    $('conn-pill').classList.add('warn');
+    clearInterval(muxHeartbeat);
+    routeToChannel.clear();
+    channelToRoute.clear();
+    if (mux) {
+      const prev = mux;
+      mux = null;
+      try { prev.close(1000, 'refresh'); } catch {}
+    }
+    setConnStatus('Connecting…', true, false);
     const ws = new WebSocket(wsUrl('/v1/mux'));
     mux = ws;
     ws.onopen = () => {
-      $('conn-pill').textContent = 'Connected';
-      $('conn-pill').classList.remove('warn');
-      ws.send(JSON.stringify({ type: 'subscribe', routes }));
+      if (mux !== ws) { try { ws.close(1000, 'stale'); } catch {} return; }
+      ws.send(JSON.stringify(buildMuxHello()));
     };
     ws.onmessage = async (ev) => {
-      try {
-        const frame = JSON.parse(ev.data);
-        if (frame.type === 'envelope') {
-          await handleIncoming(frame);
-          ws.send(JSON.stringify({ type: 'ack', routeId: frame.routeId, deliveryIds: [frame.deliveryId] }));
+      if (mux !== ws) return;
+      muxLastTraffic = Date.now();
+      let frame;
+      try { frame = JSON.parse(ev.data); } catch { return; }
+      if (frame.type === 'hello_ok') {
+        muxRetry = 0;
+        setConnStatus('Online', false, true);
+        const list = desiredMuxRoutes();
+        if (list.length) {
+          muxReqId += 1;
+          ws.send(JSON.stringify(buildMuxSubscribe(list, `sub-${muxReqId}`)));
         }
-      } catch {}
+        const pingMs = typeof frame.pingIntervalMs === 'number' && frame.pingIntervalMs > 5000
+          ? frame.pingIntervalMs
+          : 40000;
+        clearInterval(muxHeartbeat);
+        muxHeartbeat = setInterval(() => {
+          if (mux === ws && ws.readyState === 1 && Date.now() - muxLastTraffic >= pingMs * 0.6) {
+            muxReqId += 1;
+            muxLastTraffic = Date.now();
+            ws.send(JSON.stringify({ type: 'ping', id: `p-${muxReqId}` }));
+          }
+        }, Math.max(5000, Math.round(pingMs * 0.4)));
+        return;
+      }
+      if (frame.type === 'subscribe_result' && Array.isArray(frame.results)) {
+        for (const r of frame.results) {
+          if (r && r.ok && r.routeId && r.channel) {
+            routeToChannel.set(r.routeId, r.channel);
+            channelToRoute.set(r.channel, r.routeId);
+          }
+        }
+        return;
+      }
+      if (frame.type === 'envelope' && frame.channel && frame.deliveryId && frame.payloadBase64) {
+        const routeId = channelToRoute.get(frame.channel);
+        if (!routeId) return;
+        try {
+          await handleIncoming({ ...frame, routeId });
+        } catch (err) {
+          console.warn('Incoming message decrypt failed', err);
+        }
+        muxReqId += 1;
+        if (ws.readyState === 1) {
+          ws.send(JSON.stringify(buildMuxAck(frame.channel, [frame.deliveryId], `ack-${muxReqId}`)));
+        }
+      }
     };
+    ws.onerror = () => {};
     ws.onclose = () => {
       if (mux !== ws) return;
-      $('conn-pill').textContent = 'Reconnecting…';
-      $('conn-pill').classList.add('warn');
-      muxTimer = setTimeout(connectMux, 3000);
+      mux = null;
+      clearInterval(muxHeartbeat);
+      routeToChannel.clear();
+      channelToRoute.clear();
+      setConnStatus('Reconnecting…', true, false);
+      const waitMs = Math.min(15000, 1000 * Math.pow(2, Math.min(muxRetry, 4)));
+      muxRetry += 1;
+      muxTimer = setTimeout(connectMux, waitMs);
     };
   }
 
-  async function sendEnvelope(contact, obj, liveOnly = false, wakeKind = 'message') {
+  async function sendEnvelope(contact, obj, liveOnly = false, wakeKind = 'message', fixedDeliveryId = '') {
     const shared = fromB64(contact.sharedKeyB64);
-    const deliveryId = randHex(16);
+    const deliveryId = fixedDeliveryId || randHex(16);
     let payloadBase64;
     if (contact.xpair && state?.handle?.pubB64) {
       const inner = {
@@ -530,7 +658,7 @@
     if (msg.type === 'text') {
       const textVal = String(msg.text || msg.body || '');
       c.messages = c.messages || [];
-      c.messages.push({ id: msg.deliveryId || frame.deliveryId, out: false, kind: 'text', text: textVal });
+      c.messages.push({ id: msg.deliveryId || frame.deliveryId, out: false, kind: 'text', text: textVal, ts: Date.now() });
       if (activeRoute !== c.routeId) c.unread = (c.unread || 0) + 1;
       await sendEnvelope(c, { type: 'receipt', target: msg.deliveryId || frame.deliveryId }).catch(() => undefined);
     } else if (msg.type === 'receipt') {
@@ -1176,16 +1304,18 @@
       if (!text) return;
       $('msg-input').value = '';
       const msgObj = { type: 'text', text };
-      const local = { id: randHex(8), out: true, kind: 'text', text, status: 'sending' };
+      const local = { id: '', out: true, kind: 'text', text, status: 'sending', ts: Date.now() };
       c.messages = c.messages || [];
       c.messages.push(local);
       renderMessages(c);
       try {
-        await sendEnvelope(c, msgObj, state.mode === 'maximum');
+        const deliveryId = randHex(16);
+        local.id = deliveryId;
+        await sendEnvelope(c, msgObj, state.mode === 'maximum', 'message', deliveryId);
         local.status = 'sent';
       } catch { local.status = 'failed'; }
       saveState();
-      renderMessages(c);
+      renderApp();
     };
 
     $('msg-input').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('btn-send').click(); } };
@@ -1335,6 +1465,9 @@
       deriveFromShortCode,
       deriveCrossSharedKey,
       generateP256Pair,
+      buildMuxHello,
+      buildMuxSubscribe,
+      buildMuxAck,
       sealJson,
       openJson,
       tuneSdp,

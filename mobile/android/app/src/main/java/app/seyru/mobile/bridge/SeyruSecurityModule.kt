@@ -78,6 +78,8 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
     private var chooser: Pair<String, Promise>? = null
     private var qrPickerPromise: Promise? = null
     @Volatile private var pendingQrTicket: Pair<String, Long>? = null
+    private var profilePickerPromise: Promise? = null
+    @Volatile private var pendingProfilePhoto: Pair<String, Long>? = null
     private var preview: android.app.Dialog? = null
     private val part = 16384
     private fun clearLive() {
@@ -199,6 +201,23 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
     init {
         reactContext.addActivityEventListener(object : BaseActivityEventListener() {
             override fun onActivityResult(activity: android.app.Activity, requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+                if (requestCode == 6734) {
+                    val promise = profilePickerPromise
+                    profilePickerPromise = null
+                    val uri = data?.data
+                    if (resultCode != android.app.Activity.RESULT_OK || uri == null) {
+                        promise?.resolve("")
+                        return
+                    }
+                    Thread {
+                        val encoded = encodeProfilePhotoFromUri(uri) ?: ""
+                        if (encoded.isNotEmpty()) {
+                            pendingProfilePhoto = encoded to (System.currentTimeMillis() + 120_000L)
+                        }
+                        promise?.resolve(encoded)
+                    }.start()
+                    return
+                }
                 if (requestCode == 6733) {
                     val promise = qrPickerPromise
                     qrPickerPromise = null
@@ -251,6 +270,123 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             preview = d
             d.show()
             handler.postDelayed({ d.dismiss() }, if (p.info.getBoolean("once")) 10000L else 60000L)
+        }
+    }
+
+    private fun encodeProfilePhotoFromUri(uri: android.net.Uri): String? {
+        return runCatching {
+            val cr = reactContext.contentResolver
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            cr.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            var sample = 1
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1024) {
+                sample *= 2
+            }
+            val decoded = cr.openInputStream(uri)?.use {
+                android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+            } ?: return null
+            try {
+                val side = minOf(decoded.width, decoded.height)
+                val cropX = (decoded.width - side) / 2
+                val cropY = (decoded.height - side) / 2
+                val square = android.graphics.Bitmap.createBitmap(decoded, cropX, cropY, side, side)
+                val targetSize = minOf(256, side)
+                val scaled = android.graphics.Bitmap.createScaledBitmap(square, targetSize, targetSize, true)
+                try {
+                    val out = java.io.ByteArrayOutputStream()
+                    var quality = 78
+                    scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+                    while (out.size() > 30_000 && quality > 35) {
+                        quality -= 10
+                        out.reset()
+                        scaled.compress(android.graphics.Bitmap.CompressFormat.JPEG, quality, out)
+                    }
+                    "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(out.toByteArray())
+                } finally {
+                    if (scaled !== square) scaled.recycle()
+                    if (square !== decoded) square.recycle()
+                }
+            } finally {
+                decoded.recycle()
+            }
+        }.getOrNull()
+    }
+
+    private fun isValidProfilePhotoDataUri(uri: String): Boolean {
+        if (uri.isEmpty()) return true
+        if (uri.length > 48_000) return false
+        return uri.startsWith("data:image/jpeg;base64,") || uri.startsWith("data:image/png;base64,")
+    }
+
+    @ReactMethod
+    fun profileVault(op: String, payload: String, generation: Double, promise: Promise) {
+        val key = requireUnlockedMasterKey(generation, promise) ?: return
+        try {
+            when (op) {
+                "get" -> {
+                    val raw = database.getUnsealedSignalState(key, "my_profile_v1")
+                    if (raw == null) {
+                        promise.resolve(
+                            JSONObject()
+                                .put("displayName", "")
+                                .put("photoDataUri", "")
+                                .put("shareName", true)
+                                .put("sharePhoto", true)
+                                .toString(),
+                        )
+                    } else {
+                        promise.resolve(String(raw, Charsets.UTF_8))
+                    }
+                }
+                "save" -> {
+                    val obj = JSONObject(payload)
+                    val name = obj.optString("displayName", "").trim().take(48)
+                    val photo = obj.optString("photoDataUri", "")
+                    require(isValidProfilePhotoDataUri(photo))
+                    val shareName = obj.optBoolean("shareName", true)
+                    val sharePhoto = obj.optBoolean("sharePhoto", true)
+                    val saved = JSONObject()
+                        .put("displayName", name)
+                        .put("photoDataUri", photo)
+                        .put("shareName", shareName)
+                        .put("sharePhoto", sharePhoto)
+                        .toString()
+                    database.putSealedSignalState(key, "my_profile_v1", saved.toByteArray(Charsets.UTF_8))
+                    promise.resolve(saved)
+                }
+                "pickPhoto" -> {
+                    handler.post {
+                        val activity = currentActivity
+                        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+                            promise.resolve("")
+                            return@post
+                        }
+                        profilePickerPromise?.resolve("")
+                        profilePickerPromise = promise
+                        val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+                            .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+                            .setType("image/*")
+                        runCatching { activity.startActivityForResult(intent, 6734) }
+                            .onFailure {
+                                profilePickerPromise = null
+                                promise.reject("PICKER_UNAVAILABLE", "Could not open your photo gallery.")
+                            }
+                    }
+                }
+                "claimPhoto" -> {
+                    val saved = pendingProfilePhoto
+                    pendingProfilePhoto = null
+                    if (saved != null && saved.second > System.currentTimeMillis()) {
+                        promise.resolve(saved.first)
+                    } else {
+                        promise.resolve("")
+                    }
+                }
+                else -> promise.reject("INVALID_OP", "Unsupported profile operation")
+            }
+        } catch (_: Exception) {
+            promise.reject("PROFILE_ERROR", "Unable to update profile")
         }
     }
 
@@ -712,11 +848,22 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         }
         database.sweepExpired(System.currentTimeMillis())
         val arr = Arguments.createArray()
+        val master = transientMasterKey
         for (c in database.listContacts()) {
+            val peerProfile = master?.let { key ->
+                runCatching {
+                    database.getUnsealedSignalState(key, "peer_profile_v1:${c.routeId}")
+                        ?.let { JSONObject(String(it, Charsets.UTF_8)) }
+                }.getOrNull()
+            }
             arr.pushMap(
                 Arguments.createMap().apply {
                     putString("routeId", c.routeId)
                     putString("localAlias", c.localAlias)
+                    val pName = peerProfile?.optString("displayName", "").orEmpty()
+                    val pPhoto = peerProfile?.optString("photoDataUri", "").orEmpty()
+                    if (pName.isNotEmpty()) putString("peerDisplayName", pName)
+                    if (pPhoto.isNotEmpty() && isValidProfilePhotoDataUri(pPhoto)) putString("peerPhotoDataUri", pPhoto)
                     putBoolean("verified", c.verified)
                     putBoolean("identityChanged", c.identityChanged)
                     putBoolean("blocked", c.blocked)
@@ -941,6 +1088,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             return
         }
         transientMasterKey?.let { sweep(it, routeId, "", true) }
+        database.deleteSignalStatesByPrefix("peer_profile_v1:$routeId")
         database.removeContact(routeId)
         promise.resolve(null)
     }
@@ -1111,7 +1259,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             return
         }
         val liveOnly = isMaximumRoute(routeId)
-        if (liveOnly && kind != "text" && kind != "receipt" && kind != "attachment") {
+        if (liveOnly && kind != "text" && kind != "receipt" && kind != "attachment" && kind != "profile") {
             promise.reject("UNSUPPORTED_LIVE_MEDIA", "Maximum mode allows ephemeral text only")
             return
         }
@@ -1226,10 +1374,24 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         }
         try {
             val dec = signalEngine.decryptIncoming(key, routeId, payloadBase64)
-            require(dec.targetDeliveryId == deliveryId && dec.kind in setOf("text","receipt","attachment"))
+            require(dec.targetDeliveryId == deliveryId && dec.kind in setOf("text","receipt","attachment","profile"))
             if (isMax) volatileReplayIds.add(replayKey)
             else database.recordReplayMarker(replayKey, now + 48 * 60 * 60_000L)
             val res = Arguments.createMap().apply { putBoolean("handled", true) }
+            if (dec.kind == "profile") {
+                val obj = JSONObject(dec.bodyText)
+                val pName = obj.optString("displayName", "").trim().take(48)
+                val pPhoto = obj.optString("photoDataUri", "")
+                require(isValidProfilePhotoDataUri(pPhoto))
+                val saved = JSONObject()
+                    .put("displayName", pName)
+                    .put("photoDataUri", pPhoto)
+                    .toString()
+                database.putSealedSignalState(key, "peer_profile_v1:$routeId", saved.toByteArray(Charsets.UTF_8))
+                res.putString("profileUpdatedRouteId", routeId)
+                promise.resolve(res)
+                return
+            }
             if (dec.kind == "attachment") {
                 res.putString("attachment", mediaBody(routeId, dec.bodyText, key, true, liveOnly))
                 promise.resolve(res)

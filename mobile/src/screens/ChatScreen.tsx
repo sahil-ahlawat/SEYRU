@@ -11,6 +11,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { Avatar } from '../components/Avatar';
 import { Banner } from '../components/Banner';
 import { Button } from '../components/Button';
 import { ScreenShell } from '../components/ScreenShell';
@@ -134,22 +135,28 @@ export function ChatScreen({
       }
     >
       <View style={styles.root}>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel={trustLine}
-          onPress={onOpenContactDetails}
-        >
-          <Text
-            style={[
-              styles.trustSub,
-              contact.identityChanged ? styles.dangerText : undefined,
-            ]}
-            allowFontScaling
-            maxFontSizeMultiplier={1.8}
+        <View style={styles.trustRow}>
+          <Avatar alias={contact.localAlias} photoUri={contact.peerPhotoDataUri} size={30} />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={trustLine}
+            onPress={onOpenContactDetails}
+            style={styles.flex}
           >
-            {trustLine}
-          </Text>
-        </Pressable>
+            <Text
+              style={[
+                styles.trustSub,
+                contact.identityChanged ? styles.dangerText : undefined,
+              ]}
+              allowFontScaling
+              maxFontSizeMultiplier={1.8}
+            >
+              {contact.peerDisplayName && contact.peerDisplayName !== contact.localAlias
+                ? `~${contact.peerDisplayName} · ${trustLine}`
+                : trustLine}
+            </Text>
+          </Pressable>
+        </View>
         {mode === 'standard' && contact.strictestMode === 'standard' && contact.verified && !contact.identityChanged && !contact.blocked ? (
           <BrowserLink key={contact.routeId + generation} generation={generation} messages={messages} onDraft={onChangeDraft} draft={draft} />
         ) : null}
@@ -316,6 +323,11 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: tokens.space.xs,
+  },
+  trustRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: tokens.space.sm,
   },
   trustSub: {
     color: tokens.colors.muted,

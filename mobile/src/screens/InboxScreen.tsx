@@ -249,7 +249,12 @@ function SwipeableConversationRow({
             { opacity: pressed ? 0.78 : 1 },
           ]}
         >
-          <Avatar alias={item.localAlias} colorIndex={index} size={50} />
+          <Avatar
+            alias={item.localAlias}
+            photoUri={item.peerPhotoDataUri}
+            colorIndex={index}
+            size={50}
+          />
           <View style={styles.rowBody}>
             <View style={styles.rowTop}>
               <Text
@@ -260,6 +265,11 @@ function SwipeableConversationRow({
               >
                 {item.localAlias}
               </Text>
+              {item.peerDisplayName && item.peerDisplayName !== item.localAlias ? (
+                <Text style={styles.peerNameTag} numberOfLines={1}>
+                  ~{item.peerDisplayName}
+                </Text>
+              ) : null}
               {item.identityChanged ? (
                 <Text style={styles.changedFlag}>{en.chat.unverifiedStatus}</Text>
               ) : null}
@@ -561,6 +571,11 @@ const styles = StyleSheet.create({
     color: tokens.colors.text,
     fontSize: tokens.type.body,
     fontWeight: '700',
+  },
+  peerNameTag: {
+    color: tokens.colors.muted,
+    fontSize: tokens.type.small,
+    flexShrink: 1,
   },
   changedFlag: {
     color: tokens.colors.danger,

@@ -4,6 +4,7 @@
 @interface RCT_EXTERN_MODULE(SeyruSecurityModule, RCTEventEmitter)
 
 RCT_EXTERN_METHOD(mediaVault:(NSString *)op payload:(NSString *)payload generation:(double)generation resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
+RCT_EXTERN_METHOD(profileVault:(NSString *)op payload:(NSString *)payload generation:(double)generation resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(webCompanion:(NSString *)op payload:(NSString *)payload generation:(double)generation resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(requestMediaPermission:(NSString *)kind resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)
 RCT_EXTERN_METHOD(confirmGuardFrame:(double)generation state:(NSString *)state resolver:(RCTPromiseResolveBlock)resolve rejecter:(RCTPromiseRejectBlock)reject)

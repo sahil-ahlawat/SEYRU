@@ -3,7 +3,7 @@ import { PRODUCTION_API_HOST } from './endpointPolicy';
 import { SeyruGatewayClient, type RouteBootstrapResponse } from './gatewayClient';
 import { SeyruMuxClient, type MuxDeliveredEnvelope, type MuxSocketLike } from './muxClient';
 import { seyruBridge, type SeyruSecurityBridge } from '../native/SeyruSecurityBridge';
-import type { OpaqueMessageHandle, ProtectionMode } from '../native/types';
+import type { OpaqueMessageHandle, ProtectionMode, UserProfile } from '../native/types';
 import type { NetworkConnectivity } from '../state/appReducer';
 
 export interface SyncCoordinatorCallbacks {
@@ -11,6 +11,7 @@ export interface SyncCoordinatorCallbacks {
   onConnectivityChanged?: (state: NetworkConnectivity) => void;
   onMessageUpdated?: (routeId: string, message: OpaqueMessageHandle) => void;
   onAttachment?: (route: string, unread: boolean) => void;
+  onProfileUpdated?: (routeId: string) => void;
   onRouteClosed?: (routeId: string, reason: string) => void;
   onSyncError?: (routeId: string, error: string) => void;
 }
@@ -40,9 +41,10 @@ export class SeyruSyncCoordinator {
   private ackQueue: Array<{ routeId: string; deliveryId: string }> = [];
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Keep only a short-lived opaque return destination across the OS file/QR picker lock.
+  // Keep only a short-lived opaque return destination across the OS file/QR/profile picker lock.
   pickerReturn: {route: string; until: number} | null = null;
   qrPickerReturn: {until: number} | null = null;
+  profilePickerReturn: {until: number} | null = null;
   private sessions = new Map<string, Promise<LiveMedia>>();
   private ticker: ReturnType<typeof setInterval> | null = null;
 
@@ -214,6 +216,47 @@ export class SeyruSyncCoordinator {
     }
   }
 
+  /**
+   * Sends the user's E2EE-encrypted profile (honoring shareName/sharePhoto privacy toggles)
+   * to all verified, unblocked connected contacts. Returns how many contacts were notified.
+   */
+  async broadcastProfile(profile: UserProfile, generation: number): Promise<number> {
+    this.activeGeneration = generation;
+    const contacts = await this.bridge.listContacts(generation);
+    const payload = JSON.stringify({
+      displayName: profile.shareName ? profile.displayName.trim().slice(0, 48) : '',
+      photoDataUri: profile.sharePhoto ? profile.photoDataUri : '',
+    });
+    let sent = 0;
+    for (const contact of contacts) {
+      if (!contact.verified || contact.blocked || contact.identityChanged) {
+        continue;
+      }
+      try {
+        const deliveryId = generateDeliveryId();
+        const prepared = await this.bridge.prepareOutgoingSignalEnvelope(
+          contact.routeId,
+          'profile',
+          payload,
+          deliveryId,
+          generation,
+        );
+        await this.gateway.postEnvelope(
+          prepared.writeCapability,
+          prepared.peerRouteId,
+          deliveryId,
+          prepared.envelopeBase64,
+          prepared.liveOnly,
+          'message',
+        );
+        sent += 1;
+      } catch {
+        // Best-effort per peer; one offline/erroring peer must not block others.
+      }
+    }
+    return sent;
+  }
+
   private async handleDeliveredEnvelope(env: MuxDeliveredEnvelope): Promise<void> {
     const gen = this.activeGeneration;
     if (gen <= 0) {
@@ -229,7 +272,12 @@ export class SeyruSyncCoordinator {
         gen,
       );
 
-      if (gen !== this.activeGeneration) return;
+      if (gen !== this.activeGeneration) {
+        return;
+      }
+      if (res.profileUpdatedRouteId) {
+        this.callbacks.onProfileUpdated?.(res.profileUpdatedRouteId);
+      }
       if (res.attachment) {
         const session = await this.media(env.routeId, gen);
         const before = session.items.length;

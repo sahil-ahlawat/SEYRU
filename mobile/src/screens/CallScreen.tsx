@@ -14,6 +14,7 @@ import type { OpaqueCallState, ProtectionMode } from '../native/types';
 
 interface CallScreenProps {
   alias: string;
+  peerPhotoUri?: string | null | undefined;
   mode: ProtectionMode;
   call: OpaqueCallState;
   qualityStage?: CallQualityStageId;
@@ -74,6 +75,7 @@ function callStateLabel(call: OpaqueCallState): string {
 
 export function CallScreen({
   alias,
+  peerPhotoUri,
   mode,
   call,
   qualityStage,
@@ -129,7 +131,7 @@ export function CallScreen({
       <ScrollView contentContainerStyle={styles.container} showsVerticalScrollIndicator={false}>
         <View style={styles.center}>
           <View style={styles.avatarRing}>
-            <Avatar alias={alias} size={96} />
+            <Avatar alias={alias} photoUri={peerPhotoUri} size={96} />
           </View>
           <Text style={styles.alias} allowFontScaling maxFontSizeMultiplier={2.2}>
             {alias}

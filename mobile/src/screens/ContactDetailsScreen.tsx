@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Avatar } from '../components/Avatar';
 import { Button } from '../components/Button';
 import { ScreenShell } from '../components/ScreenShell';
 import { en } from '../i18n/en';
@@ -43,6 +44,27 @@ export function ContactDetailsScreen({
       onLockNow={onLockNow}
     >
       <ScrollView contentContainerStyle={styles.scroll} keyboardShouldPersistTaps="handled">
+        <View style={styles.profileHeader}>
+          <Avatar alias={contact.localAlias} photoUri={contact.peerPhotoDataUri} size={76} />
+          {contact.peerDisplayName ? (
+            <View style={styles.sharedNameWrap}>
+              <Text style={styles.cardBody}>Shared profile name: {contact.peerDisplayName}</Text>
+              {contact.peerDisplayName !== contact.localAlias ? (
+                <Button
+                  testID="contact-use-shared-name-btn"
+                  compact
+                  variant="secondary"
+                  title="Use this name"
+                  onPress={() => {
+                    setAlias(contact.peerDisplayName!);
+                    onRename(contact.peerDisplayName!);
+                  }}
+                />
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+
         <View style={styles.card}>
           <Text style={styles.cardTitle}>{en.contactDetails.rename}</Text>
           <TextInput
@@ -156,5 +178,14 @@ const styles = StyleSheet.create({
   },
   actions: {
     gap: tokens.space.sm,
+  },
+  profileHeader: {
+    alignItems: 'center',
+    gap: tokens.space.sm,
+    paddingVertical: tokens.space.sm,
+  },
+  sharedNameWrap: {
+    alignItems: 'center',
+    gap: tokens.space.xs,
   },
 });

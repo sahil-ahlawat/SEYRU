@@ -127,6 +127,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
     private var selected: (String, URL)?
     private var picker: FileChoice?
     private var pendingQrTicket: (String, Date)?
+    private var pendingProfilePhoto: (String, Date)?
     private weak var preview: UIImageView?
 
     private func clearLive() {
@@ -289,6 +290,91 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak view] in view?.removeFromSuperview() }
         }
     }
+    private func isValidProfilePhotoDataUri(_ uri: String) -> Bool {
+        if uri.isEmpty { return true }
+        guard uri.utf8.count <= 48_000 else { return false }
+        return uri.hasPrefix("data:image/jpeg;base64,") || uri.hasPrefix("data:image/png;base64,")
+    }
+
+    private func encodeProfilePhoto(from url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url),
+              let image = UIImage(data: data),
+              let cg = image.cgImage else { return nil }
+        let side = min(cg.width, cg.height)
+        let cropRect = CGRect(x: (cg.width - side) / 2, y: (cg.height - side) / 2, width: side, height: side)
+        guard let square = cg.cropping(to: cropRect) else { return nil }
+        let targetSide = CGFloat(min(256, side))
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: targetSide, height: targetSide), format: format)
+        let resized = renderer.image { _ in
+            UIImage(cgImage: square).draw(in: CGRect(x: 0, y: 0, width: targetSide, height: targetSide))
+        }
+        var quality: CGFloat = 0.78
+        while quality >= 0.35 {
+            if let jpeg = resized.jpegData(compressionQuality: quality), jpeg.count <= 30_000 {
+                return "data:image/jpeg;base64," + jpeg.base64EncodedString()
+            }
+            quality -= 0.1
+        }
+        return resized.jpegData(compressionQuality: 0.35).map { "data:image/jpeg;base64," + $0.base64EncodedString() }
+    }
+
+    @objc
+    public func profileVault(_ op: String, payload: String, generation: Double, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
+        guard let key = requireUnlockedKey(generation: generation, reject: reject), let db = database else { return }
+        do {
+            switch op {
+            case "get":
+                if let raw = try db.getUnsealedSignalState(masterKey: key, stateKey: "my_profile_v1") {
+                    resolve(String(decoding: raw, as: UTF8.self))
+                } else {
+                    let obj: [String: Any] = ["displayName": "", "photoDataUri": "", "shareName": true, "sharePhoto": true]
+                    resolve(String(decoding: try JSONSerialization.data(withJSONObject: obj), as: UTF8.self))
+                }
+            case "save":
+                guard let obj = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any] else { throw invalid }
+                let name = String(((obj["displayName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+                let photo = (obj["photoDataUri"] as? String) ?? ""
+                guard isValidProfilePhotoDataUri(photo) else { throw invalid }
+                let saved: [String: Any] = [
+                    "displayName": name,
+                    "photoDataUri": photo,
+                    "shareName": (obj["shareName"] as? Bool) ?? true,
+                    "sharePhoto": (obj["sharePhoto"] as? Bool) ?? true,
+                ]
+                let data = try JSONSerialization.data(withJSONObject: saved)
+                try db.putSealedSignalState(masterKey: key, stateKey: "my_profile_v1", plaintext: data)
+                resolve(String(decoding: data, as: UTF8.self))
+            case "pickPhoto":
+                DispatchQueue.main.async {
+                    guard let vc = self.window?.rootViewController, self.picker == nil else { resolve(""); return }
+                    let sheet = UIDocumentPickerViewController(forOpeningContentTypes: [.image], asCopy: true)
+                    let choice = FileChoice { url in
+                        self.picker = nil
+                        guard let url = url else { resolve(""); return }
+                        let access = url.startAccessingSecurityScopedResource()
+                        defer { if access { url.stopAccessingSecurityScopedResource() } }
+                        let encoded = self.encodeProfilePhoto(from: url) ?? ""
+                        if !encoded.isEmpty { self.pendingProfilePhoto = (encoded, Date().addingTimeInterval(120)) }
+                        resolve(encoded)
+                    }
+                    self.picker = choice
+                    sheet.delegate = choice
+                    vc.present(sheet, animated: true)
+                }
+            case "claimPhoto":
+                let saved = pendingProfilePhoto
+                pendingProfilePhoto = nil
+                if let saved = saved, saved.1 > Date() { resolve(saved.0) } else { resolve("") }
+            default:
+                reject("INVALID_OP", "Unsupported profile operation", nil)
+            }
+        } catch {
+            reject("PROFILE_ERROR", "Unable to update profile", nil)
+        }
+    }
+
     @objc
     public func mediaVault(_ op: String, payload: String, generation: Double, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         guard let key = requireUnlockedKey(generation: generation, reject: reject) else { return }
@@ -588,7 +674,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         database?.sweepExpired(nowMs: nowMs)
         let rows = database?.listContacts() ?? []
         let mapped = rows.map { c -> [String: Any] in
-            [
+            var dict: [String: Any] = [
                 "routeId": c.routeId,
                 "localAlias": c.localAlias,
                 "verified": c.verified,
@@ -598,6 +684,15 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                 "unreadKind": c.unreadKind,
                 "strictestMode": c.strictestMode,
             ]
+            if let key = transientMasterKey,
+               let raw = try? database?.getUnsealedSignalState(masterKey: key, stateKey: "peer_profile_v1:\(c.routeId)"),
+               let obj = try? JSONSerialization.jsonObject(with: raw) as? [String: Any] {
+                if let name = obj["displayName"] as? String, !name.isEmpty { dict["peerDisplayName"] = name }
+                if let photo = obj["photoDataUri"] as? String, !photo.isEmpty, isValidProfilePhotoDataUri(photo) {
+                    dict["peerPhotoDataUri"] = photo
+                }
+            }
+            return dict
         }
         resolve(mapped)
     }
@@ -824,6 +919,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             return
         }
         if let key = transientMasterKey { _ = try? sweep(routeId, key, "", erase: true) }
+        database?.deleteSignalStates(prefix: "peer_profile_v1:\(routeId)")
         database?.removeContact(routeId: routeId)
         resolve(nil)
     }
@@ -1008,7 +1104,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             return
         }
         let liveOnly = isMaximumRoute(routeId)
-        if liveOnly && kind != "text" && kind != "receipt" && kind != "attachment" {
+        if liveOnly && kind != "text" && kind != "receipt" && kind != "attachment" && kind != "profile" {
             reject("UNSUPPORTED_LIVE_MEDIA", "Maximum mode allows ephemeral text only", nil)
             return
         }
@@ -1161,9 +1257,19 @@ public final class SeyruSecurityModule: RCTEventEmitter {
 
         do {
             let dec = try engine.decryptIncoming(masterKey: key, routeId: routeId, envelopeBase64: payloadBase64)
-            guard dec.targetDeliveryId == deliveryId, ["text","receipt","attachment"].contains(dec.kind) else { throw invalid }
+            guard dec.targetDeliveryId == deliveryId, ["text","receipt","attachment","profile"].contains(dec.kind) else { throw invalid }
             if isMax { volatileReplayIds.insert(replayKey) }
             else { database?.recordReplayMarker(marker:replayKey, expiresAtMs:nowMs + 48 * 60 * 60_000) }
+            if dec.kind == "profile" {
+                guard let obj = try JSONSerialization.jsonObject(with: Data(dec.bodyText.utf8)) as? [String: Any] else { throw invalid }
+                let pName = String(((obj["displayName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
+                let pPhoto = (obj["photoDataUri"] as? String) ?? ""
+                guard isValidProfilePhotoDataUri(pPhoto) else { throw invalid }
+                let data = try JSONSerialization.data(withJSONObject: ["displayName": pName, "photoDataUri": pPhoto])
+                try database?.putSealedSignalState(masterKey: key, stateKey: "peer_profile_v1:\(routeId)", plaintext: data)
+                resolve(["handled": true, "profileUpdatedRouteId": routeId])
+                return
+            }
             if dec.kind == "attachment" {
                 let body = try mediaBody(routeId, dec.bodyText, key, incoming: true, live: liveOnly)
                 resolve(["handled": true, "attachment": body])

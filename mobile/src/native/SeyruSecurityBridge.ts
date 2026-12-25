@@ -10,6 +10,7 @@ import type {
 
 export interface SeyruNativeModuleSpec {
   mediaVault(op: string, payload: string, generation: number): Promise<string>;
+  profileVault(op: string, payload: string, generation: number): Promise<string>;
   webCompanion(op: 'begin' | 'seal' | 'open' | 'clear', payload: string, generation: number): Promise<string>;
   requestMediaPermission(kind: 'camera' | 'microphone' | 'notifications'): Promise<boolean>;
   confirmGuardFrame(generation: number, state: string): Promise<boolean>;
@@ -50,7 +51,7 @@ export interface SeyruNativeModuleSpec {
   ): Promise<{ safetyCode: string; verified: boolean }>;
   prepareOutgoingSignalEnvelope(
     routeId: string,
-    kind: 'text' | 'receipt' | 'attachment',
+    kind: 'text' | 'receipt' | 'attachment' | 'profile',
     bodyText: string,
     deliveryId: string,
     generation: number,
@@ -75,6 +76,7 @@ export interface SeyruNativeModuleSpec {
     handled: boolean;
     message?: OpaqueMessageHandle;
     attachment?: string;
+    profileUpdatedRouteId?: string;
     receiptForDeliveryId?: string;
     peerWriteRouteId?: string;
     peerWriteCapability?: string;
@@ -152,6 +154,11 @@ export class SeyruSecurityBridge {
   mediaVault(op: string, payload: string, generation: number): Promise<string> {
     this.assertValidGeneration(generation);
     return this.requireModule().mediaVault(op, payload, generation);
+  }
+
+  profileVault(op: string, payload: string, generation: number): Promise<string> {
+    this.assertValidGeneration(generation);
+    return this.requireModule().profileVault(op, payload, generation);
   }
 
   get isAvailable(): boolean {
@@ -343,7 +350,7 @@ export class SeyruSecurityBridge {
 
   async prepareOutgoingSignalEnvelope(
     routeId: string,
-    kind: 'text' | 'receipt' | 'attachment',
+    kind: 'text' | 'receipt' | 'attachment' | 'profile',
     bodyText: string,
     deliveryId: string,
     generation: number,
@@ -386,6 +393,7 @@ export class SeyruSecurityBridge {
     handled: boolean;
     message?: OpaqueMessageHandle;
     attachment?: string;
+    profileUpdatedRouteId?: string;
     receiptForDeliveryId?: string;
     peerWriteRouteId?: string;
     peerWriteCapability?: string;

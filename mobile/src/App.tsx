@@ -50,6 +50,7 @@ export function App(): React.JSX.Element {
   const [offers, setOffers] = useState<Set<string>>(() => new Set());
   const syncRef = useRef<SeyruSyncCoordinator | null>(null);
 
+  const refreshContactsRef = useRef<((generation: number) => Promise<void>) | null>(null);
   if (!syncRef.current) {
     syncRef.current = new SeyruSyncCoordinator(seyruBridge, {
       onMessageUpdated: (routeId, message) => dispatch({type:'MESSAGE_UPSERT',routeId,message}),
@@ -59,6 +60,11 @@ export function App(): React.JSX.Element {
         else next.delete(route);
         return next;
       }),
+      onProfileUpdated: () => {
+        if (guardRef.current.state === 'VISIBLE') {
+          void refreshContactsRef.current?.(guardRef.current.sessionGeneration);
+        }
+      },
       onConnectivityChanged: (network) => dispatch({ type: 'SET_NETWORK', network }),
     });
   }
@@ -253,12 +259,21 @@ export function App(): React.JSX.Element {
         coordinator.qrPickerReturn = null;
         if (qrTarget.until > Date.now()) {
           dispatch({ type: 'NAVIGATE', route: { name: 'pairing' } });
+          return;
+        }
+      }
+      const profileTarget = coordinator?.profilePickerReturn;
+      if (coordinator && profileTarget) {
+        coordinator.profilePickerReturn = null;
+        if (profileTarget.until > Date.now()) {
+          dispatch({ type: 'NAVIGATE', route: { name: 'settings' } });
         }
       }
     } catch (err) {
       dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) });
     }
   }, []);
+  refreshContactsRef.current = refreshContacts;
 
   const refreshAccess = async () => {
     const capabilities = await seyruBridge.getCapabilities();
@@ -351,6 +366,7 @@ export function App(): React.JSX.Element {
       if (syncRef.current) {
         syncRef.current.pickerReturn = null;
         syncRef.current.qrPickerReturn = null;
+        syncRef.current.profilePickerReturn = null;
       }
       await seyruBridge.eraseIdentity(3000);
       const freshGuard = await seyruBridge.getGuardSnapshot();
@@ -470,8 +486,22 @@ export function App(): React.JSX.Element {
         <PrivacySettingsScreen
           onRefreshAccess={refreshAccess}
           mode={state.guard.mode}
+          sessionGeneration={state.guard.sessionGeneration}
           noFaceWarning={noFaceWarning}
           capabilities={state.capabilities}
+          onBeginProfilePhotoPick={() => {
+            if (syncRef.current) {
+              syncRef.current.profilePickerReturn = { until: Date.now() + 120000 };
+            }
+          }}
+          onProfileSaved={async (savedProfile) => {
+            if (syncRef.current) {
+              syncRef.current.profilePickerReturn = null;
+            }
+            if (state.guard.state === 'VISIBLE') {
+              await syncRef.current?.broadcastProfile(savedProfile, state.guard.sessionGeneration);
+            }
+          }}
           relayCallsDefault={state.relayCallsDefault}
           directConnectionEnabled={state.directConnectionEnabled}
           pushEnabled={state.pushEnabled}
@@ -512,6 +542,7 @@ export function App(): React.JSX.Element {
       return (
         <CallScreen
           alias={contact?.localAlias ?? 'Contact'}
+          peerPhotoUri={contact?.peerPhotoDataUri}
           mode={state.guard.mode}
           call={activeCall}
           onAccept={() => {

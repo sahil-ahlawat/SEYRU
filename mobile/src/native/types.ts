@@ -60,9 +60,19 @@ export interface GuardSnapshot {
   noFaceRemainingMs?: number;
 }
 
+export interface UserProfile {
+  displayName: string;
+  /** Empty string or sanitized JPEG/PNG data URI resized to <=256x256 locally. */
+  photoDataUri: string;
+  shareName: boolean;
+  sharePhoto: boolean;
+}
+
 export interface OpaqueContactSummary {
   routeId: string;
   localAlias: string;
+  peerDisplayName?: string;
+  peerPhotoDataUri?: string;
   verified: boolean;
   identityChanged: boolean;
   blocked: boolean;

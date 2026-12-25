@@ -47,6 +47,27 @@ git push origin main
    ```bash
    bash scripts/oci/verify.sh --post-deploy seyruu-api.varjiis.com coturn.varjiis.com
    ```
-3. **Attestation Activation (when ready):** API starts in `SEYRU_ATTESTATION_MODE=health_only` (`POST /v1/routes` returns `503`). To enforce attestation, place JSON credentials in `/etc/seyru/attestation.json` (`0640 root:seyru`) with `googleServiceAccountJson` (RSA key + `client_email` for Play Integrity `decodeIntegrityToken`) and `appleTeamId` (10-char Team ID for Apple App Attest), set `SEYRU_ATTESTATION_MODE=enforced` and `SEYRU_ATTESTATION_PROVIDER_KEY=/etc/seyru/attestation.json` in `/etc/seyru/api.env`, and run `sudo systemctl restart seyru-api`.
-4. **Enable Auto-Deploy:** Set GitHub repository secret `AUTO_DEPLOY=true`. Subsequent pushes to `main` test, build, and deploy changed services automatically.
+3. **Attestation Mode:** API defaults to `SEYRU_ATTESTATION_MODE=dev_isolated` for tester builds (`POST /v1/routes` returns `201`). When ready for Google Play production enforcement, place JSON credentials in `/etc/seyru/attestation.json` (`0640 root:seyru`) with `googleServiceAccountJson` (RSA key + `client_email` for Play Integrity `decodeIntegrityToken`) and `appleTeamId` (10-char Team ID for Apple App Attest), set `SEYRU_ATTESTATION_MODE=enforced` and `SEYRU_ATTESTATION_PROVIDER_KEY=/etc/seyru/attestation.json` in `/etc/seyru/api.env`, and run `sudo systemctl restart seyru-api`.
+4. **Enable Auto-Deploy:** Set GitHub repository secret `AUTO_DEPLOY` to exact lowercase `true` (no quotes, uppercase, or whitespace; see `scripts/oci/deploy-gate.sh`). Subsequent pushes to `main` test, build, and deploy changed services automatically.
 5. **Rollback:** Run **Seyru OCI Deploy** (`workflow_dispatch`) on `main` with `confirm = true`, `target = api|turn`, and `rollback_digest = <64-hex-sha256>`.
+
+---
+
+## Live Production Reference (Non-Secret)
+
+- **Dedicated SEYRU API + Standalone PWA VM:** `146.56.55.123` (`seyruu-api.varjiis.com`, `seyru.varjiis.com`)
+- **Dedicated SEYRU TURN VM:** `155.248.240.113` (`coturn.varjiis.com`)
+- **Google Play App:** `SEYRUU` (`app.seyru.mobile`)
+- **GitHub Actions Secrets (5 total):** `API_DOMAIN`, `API_SSH_KEY`, `AUTO_DEPLOY` (must be exact lowercase `true`), `TURN_DOMAIN`, `TURN_SSH_KEY`
+- **Restricted Deploy Receiver:** `/usr/local/sbin/seyru-deploy-receiver` only allows `status|deploy|rollback` for `api|nginx|turn`; it intentionally cannot modify `/etc/seyru/api.env`.
+- **Switch attestation mode on API VM (1-time admin SSH):**
+  ```bash
+  sudo bash scripts/oci/enable-pairing.sh dev_isolated   # tester phase
+  sudo bash scripts/oci/enable-pairing.sh enforced /etc/seyru/attestation.json   # Play production
+  ```
+- **Tester APK Artifact:** GitHub Actions → **Android Build** → artifact **`seyru-tester-apk`** (`seyru-tester.apk` + `SHA256SUMS.txt`).
+- **Live Verification Commands:**
+  ```bash
+  curl -sf https://seyruu-api.varjiis.com/healthz
+  curl -sf https://seyru.varjiis.com/healthz
+  ```

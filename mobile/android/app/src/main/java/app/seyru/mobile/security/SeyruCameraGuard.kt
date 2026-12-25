@@ -12,7 +12,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.util.Gravity
+import android.view.Gravity
 import android.util.Size
 import android.util.TypedValue
 import android.view.View

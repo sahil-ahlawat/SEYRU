@@ -1,45 +1,50 @@
-import test from 'node:test'
-import assert from 'node:assert/strict'
-import {readFileSync} from 'node:fs'
-import {createECDH,hkdfSync,randomBytes,createCipheriv,createDecipheriv,webcrypto} from 'node:crypto'
-import vm from 'node:vm'
-const file=name=>readFileSync(new URL('../server/internal/api/web/'+name, import.meta.url),'utf8')
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { webcrypto } from 'node:crypto';
+import vm from 'node:vm';
 
-test('QR, confirmation, encrypted text preview and phone draft, unlink',async()=>{
- const nodes={}
- const node=id=>nodes[id]??={hidden:true,children:[],replaceChildren(){this.children=[]},append(n){this.children.push(n)},getContext(){return {fillRect(){}}}}
- const env={crypto:webcrypto,TextEncoder,TextDecoder,atob,btoa,document:{getElementById:node,querySelector:node,addEventListener(){},createElement:()=>({})},navigator:{},location:{hash:''},history:{replaceState(){}},window:{addEventListener(){}},matchMedia:()=>({}),WebSocket:class{send(x){this.last=x}close(){}},setTimeout(){},clearTimeout(){},setInterval(){},clearInterval(){}}
- vm.createContext(env)
- const run=src=>vm.runInContext(src,env)
- run(file('qr.js'))
- run(file('app.js'))
- await run('link()')
- const s=run('active')
- await run("handle(active,'waiting')")
- assert(node('canvas').width>200)
- assert.equal(s.publicKey.length,87)
- const phone=createECDH('prime256v1')
- phone.generateKeys()
- const secret=phone.computeSecret(Buffer.from(s.publicKey,'base64url'))
- const block=Buffer.from(hkdfSync('sha256',secret,s.id,'seyru-companion-v1',68))
- await run("handle(active,'key."+phone.getPublicKey('base64')+"')")
- assert.equal(node('code').textContent,block.subarray(64).toString('hex').toUpperCase())
- assert.equal(node('room').hidden,true)
- const iv=randomBytes(12)
- const cipher=createCipheriv('aes-256-gcm',block.subarray(0,32),iv)
- const msg=JSON.stringify({seq:1,type:'view',rows:[{out:false,text:'<b>plain text</b>'}]})
- const box=Buffer.concat([iv,cipher.update(msg),cipher.final(),cipher.getAuthTag()]).toString('base64')
- await run("handle(active,'"+box+"')")
- assert.equal(node('messages').children[0].textContent,'<b>plain text</b>')
- assert.equal(node('room').hidden,false)
- node('body').value='Test draft'
- await node('composer').onsubmit({preventDefault(){}})
- const sent=Buffer.from(s.ws.last,'base64')
- const decipher=createDecipheriv('aes-256-gcm',block.subarray(32,64),sent.subarray(0,12))
- decipher.setAuthTag(sent.subarray(-16))
- const plain=Buffer.concat([decipher.update(sent.subarray(12,-16)),decipher.final()])
- assert.deepEqual(JSON.parse(plain),{seq:1,text:'Test draft'})
- node('leave').onclick()
- assert.equal(node('messages').children.length,0)
- assert.equal(run('active'),null)
-})
+const file = (name) => readFileSync(new URL('../server/internal/api/web/' + name, import.meta.url), 'utf8');
+
+test('Standalone PWA crypto, Seyru ID derivation, and low-bandwidth SDP tuning work without any phone link', async () => {
+  const ctx = vm.createContext({
+    crypto: webcrypto,
+    TextEncoder,
+    TextDecoder,
+    atob,
+    btoa,
+    setTimeout,
+    clearTimeout,
+    setInterval,
+    clearInterval,
+    location: { origin: 'https://seyru.varjiis.com' },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  });
+  vm.runInContext(file('app.js'), ctx);
+  const api = ctx.__seyruWeb;
+  assert.ok(api, 'Expected standalone PWA helpers exported');
+
+  // 1. Short Seyru ID normalization & derivation
+  const id = api.newShortId();
+  assert.match(id, /^SRY-[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$/);
+  const core = api.normalizeShortId(id.toLowerCase().replace(/-/g, ' '));
+  assert.equal(core.length, 10);
+  const derived = await api.deriveFromShortCode(core);
+  assert.equal(derived.codeDigest.length, 64);
+  assert.equal(derived.digest.length, 64);
+
+  // 2. E2EE seal/open roundtrip (WebCrypto AES-256-GCM)
+  const sealed = await api.sealJson(derived.key, { type: 'text', text: 'hello standalone' });
+  const opened = await api.openJson(derived.key, sealed);
+  assert.equal(opened.type, 'text');
+  assert.equal(opened.text, 'hello standalone');
+
+  // 3. Low-bandwidth SDP Opus DTX/FEC & video bitrate cap
+  const tuned = api.tuneSdp(
+    'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=fmtp:111 minptime=10;useinbandfec=1\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nb=AS:1200',
+    'saver_video',
+  );
+  assert.match(tuned, /usedtx=1/);
+  assert.match(tuned, /maxaveragebitrate=24000/);
+  assert.match(tuned, /b=AS:140/);
+});

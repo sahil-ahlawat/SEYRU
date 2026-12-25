@@ -97,10 +97,7 @@ export function PairingScreen({generation, mode, noFaceWarning, coordinator, onB
       return;
     }
     if (!coordinator.canPair) {
-      setNotice(
-        'Pairing is not yet enabled on the server (seyruu-api.varjiis.com is running in health_only mode). ' +
-        'Set SEYRU_ATTESTATION_MODE=dev_isolated for testing or enforced with Play Integrity for production.',
-      );
+      setNotice('Unable to connect to the Seyru server right now. Check your internet connection and retry.');
       return;
     }
     const native = (op: string, data: Record<string, unknown>) =>
@@ -171,16 +168,13 @@ export function PairingScreen({generation, mode, noFaceWarning, coordinator, onB
       if (pair === active.current) {
         const message = error instanceof Error ? error.message : '';
         if (/\(503\)/.test(message)) {
-          reset(
-            'Server pairing is paused (HTTP 503: health_only mode). ' +
-            'Run scripts/oci/enable-pairing.sh on seyruu-api.varjiis.com (or enable SEYRU_ATTESTATION_MODE=dev_isolated / enforced) and retry.',
-          );
+          reset('Seyru server is restarting or temporarily unavailable. Wait a moment and try again.');
         } else if (/\(404\)|\(410\)/.test(message)) {
           reset('Seyru ID not found or expired. Ask your contact for a fresh 5-minute code.');
         } else if (/\(429\)/.test(message)) {
           reset('Too many attempts. Wait 30 seconds before trying another Seyru ID.');
         } else if (/\(401\)|\(403\)/.test(message)) {
-          reset('Server rejected device verification (HTTP 401/403). Check Play Integrity / App Attest configuration.');
+          reset('Could not verify this request. Please try a fresh code.');
         } else {
           reset(
             /^(Device verification|Allow camera|No valid|Choose the same|Invalid or expired|Enter a |Seyru ID)/.test(message)

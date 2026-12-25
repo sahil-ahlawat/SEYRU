@@ -1,7 +1,7 @@
 {
-  "name": "Seyru Web",
+  "name": "Seyru – Private Messenger",
   "short_name": "Seyru",
-  "description": "Private one-to-one chats by invitation.",
+  "description": "Standalone end-to-end encrypted one-to-one messaging, media, voice notes, and calls.",
   "display": "standalone",
   "id": "./",
   "start_url": "./",

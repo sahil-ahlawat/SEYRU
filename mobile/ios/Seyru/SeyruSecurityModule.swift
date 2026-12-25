@@ -737,6 +737,12 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             let gen = UInt64(max(0,generation))
             let current = fsm.snapshot().mode
             if op == "stop" { cameraGuard.endScan(); resolve(""); return }
+            if op == "labOwner" {
+                let b = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }.base64EncodedString()
+                    .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+                resolve(b)
+                return
+            }
             if op == "newId" {
                 let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
                 var bytes = [UInt8](repeating: 0, count: 10)
@@ -1104,7 +1110,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             return
         }
         let liveOnly = isMaximumRoute(routeId)
-        if liveOnly && kind != "text" && kind != "receipt" && kind != "attachment" && kind != "profile" {
+        if liveOnly && kind != "text" && kind != "receipt" && kind != "attachment" && kind != "profile" && kind != "call" {
             reject("UNSUPPORTED_LIVE_MEDIA", "Maximum mode allows ephemeral text only", nil)
             return
         }
@@ -1257,9 +1263,13 @@ public final class SeyruSecurityModule: RCTEventEmitter {
 
         do {
             let dec = try engine.decryptIncoming(masterKey: key, routeId: routeId, envelopeBase64: payloadBase64)
-            guard dec.targetDeliveryId == deliveryId, ["text","receipt","attachment","profile"].contains(dec.kind) else { throw invalid }
+            guard dec.targetDeliveryId == deliveryId, ["text","receipt","attachment","profile","call"].contains(dec.kind) else { throw invalid }
             if isMax { volatileReplayIds.insert(replayKey) }
             else { database?.recordReplayMarker(marker:replayKey, expiresAtMs:nowMs + 48 * 60 * 60_000) }
+            if dec.kind == "call" {
+                resolve(["handled": true, "callSignal": dec.bodyText])
+                return
+            }
             if dec.kind == "profile" {
                 guard let obj = try JSONSerialization.jsonObject(with: Data(dec.bodyText.utf8)) as? [String: Any] else { throw invalid }
                 let pName = String(((obj["displayName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))

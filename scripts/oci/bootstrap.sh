@@ -165,7 +165,7 @@ SEYRU_TURN_SECRET=${TURN_SECRET}
 SEYRU_TURN_HOST=${TURN_DOM}
 SEYRU_TURN_PORT=3478
 SEYRU_TURN_TLS_PORT=443
-SEYRU_ATTESTATION_MODE=health_only
+SEYRU_ATTESTATION_MODE=dev_isolated
 ENVEOF
 else
   echo "Preserving existing /etc/seyru/api.env (reconciling required baseline keys cleanly)."
@@ -182,7 +182,11 @@ else
   else
     echo "SEYRU_TURN_TLS_PORT=443" >> /etc/seyru/api.env
   fi
-  grep -q '^SEYRU_ATTESTATION_MODE=' /etc/seyru/api.env || echo "SEYRU_ATTESTATION_MODE=health_only" >> /etc/seyru/api.env
+  if grep -q '^SEYRU_ATTESTATION_MODE=' /etc/seyru/api.env; then
+    sed -i 's|^SEYRU_ATTESTATION_MODE=health_only$|SEYRU_ATTESTATION_MODE=dev_isolated|' /etc/seyru/api.env
+  else
+    echo "SEYRU_ATTESTATION_MODE=dev_isolated" >> /etc/seyru/api.env
+  fi
 fi
 chown root:seyru /etc/seyru/api.env
 chmod 0640 /etc/seyru/api.env

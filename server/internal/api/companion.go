@@ -33,8 +33,8 @@ func registerCompanion(r chi.Router) {
     for _, path := range []string{"/","/sw.js","/app.js","/qr.js","/app.webmanifest","/style.css","/mark.svg","/icon-180.png","/icon-192.png","/icon-512.png"} {
         r.Get(path, func(w http.ResponseWriter, req *http.Request) {
             if req.Host != webHost { http.NotFound(w,req); return }
-            w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' wss://seyru.varjiis.com; img-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
-            w.Header().Set("Permissions-Policy","camera=(), microphone=(), geolocation=()")
+            w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' wss://seyru.varjiis.com https://seyru.varjiis.com wss://seyruu-api.varjiis.com https://seyruu-api.varjiis.com; img-src 'self' data: blob:; media-src 'self' data: blob:; worker-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
+            w.Header().Set("Permissions-Policy","camera=(self), microphone=(self), geolocation=()")
             w.Header().Set("Referrer-Policy","no-referrer")
             if req.URL.Path=="/app.webmanifest" { w.Header().Set("Content-Type","application/manifest+json") }
             files.ServeHTTP(w,req)

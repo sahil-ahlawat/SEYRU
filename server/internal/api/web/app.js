@@ -1,148 +1,1017 @@
-'use strict'
-const $=id=>document.getElementById(id)
-const enc=new TextEncoder()
-const hex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('')
-const bytes=str=>Uint8Array.from(atob(str),c=>c.charCodeAt(0))
-const base64=b=>btoa(String.fromCharCode(...new Uint8Array(b)))
-const incoming=location.hash.slice(1)
-history.replaceState(null,'','/')
-let active,install
-function show(title,detail){
-  $('title').textContent=title
-  $('detail').textContent=detail
-  $('sheet').showModal()
-}
-$('ok').onclick=()=>$('sheet').close()
-$('privacy').onclick=()=>show('What the browser can see','Only link a screen you control. Your phone shares recent text previews for one verified Standard chat. Anyone who can see the browser can read or copy them. The relay sees IP addresses and traffic timing. No call, media, or face data is shared. Unlink before leaving.')
-window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();install=e})
-$('install').onclick=async()=>{
-  if(install){await install.prompt();install=null;return}
-  show('Install Seyru','On iPhone, open in Safari and choose Share → Add to Home Screen. On Android or desktop, use the browser menu and choose Install app or Add to Home screen. Install before linking.')
-}
-if(matchMedia('(display-mode: standalone)').matches||navigator.standalone)$('install').hidden=true
-if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{$('status').textContent='Offline setup unavailable.'})
-function qr(value){
-  const q=new window.QRCode(0,0)
-  q.addData(value)
-  q.make()
-  const n=q.getModuleCount(),canvas=document.querySelector('canvas'),ctx=canvas.getContext('2d')
-  canvas.width=canvas.height=(n+8)*6
-  ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height)
-  ctx.fillStyle='#071719'
-  for(let i=0;i<n;i++)for(let j=0;j<n;j++)if(q.isDark(i,j))ctx.fillRect((j+4)*6,(i+4)*6,6,6)
-}
-function end(s,message){
-  if(!s||s!==active)return
-  active=null
-  clearInterval(s.beat)
-  clearTimeout(s.expiry)
-  s.ws?.close()
-  $('body').value=$('code').textContent=''
-  $('messages').replaceChildren()
-  document.querySelector('canvas').width=1
-  $('room').hidden=$('scan').hidden=$('join').hidden=$('verify').hidden=true
-  $('home').hidden=$('start').hidden=$('intro').hidden=document.querySelector('.art').hidden=false
-  $('status').textContent=message
-  $('note').textContent='Review and send drafts on your phone.'
-}
-$('join').onclick=$('leave').onclick=()=>end(active,'Browser disconnected.')
-window.addEventListener('pagehide',()=>end(active,'Browser disconnected.'))
-window.addEventListener('offline',()=>end(active,'Offline. Reconnect to link your phone.'))
-document.addEventListener('visibilitychange',()=>{
-  document.body.classList.toggle('away',document.hidden)
-  if(document.hidden&&active?.approved)end(active,'Link closed when you left this screen.')
-})
-async function derive(s,raw){
-  if(s.key||raw.length!==65)throw Error()
-  const pub=await crypto.subtle.importKey('raw',raw,{name:'ECDH',namedCurve:'P-256'},false,[])
-  const shared=await crypto.subtle.deriveBits({name:'ECDH',public:pub},s.privateKey,256)
-  const material=await crypto.subtle.importKey('raw',shared,'HKDF',false,['deriveBits'])
-  const result=new Uint8Array(await crypto.subtle.deriveBits({name:'HKDF',hash:'SHA-256',salt:enc.encode(s.id),info:enc.encode('seyru-companion-v1')},material,544))
-  s.key=await crypto.subtle.importKey('raw',result.slice(0,32),'AES-GCM',false,['decrypt'])
-  s.tx=await crypto.subtle.importKey('raw',result.slice(32,64),'AES-GCM',false,['encrypt'])
-  if(s!==active)return
-  $('code').textContent=hex(result.slice(64)).toUpperCase()
-  $('scan').hidden=true
-  $('verify').hidden=false
-  $('status').textContent=''
-}
-async function handle(s,line){
-  if(s!==active)return
-  if(line==='waiting'){
-    qr('https://seyru.varjiis.com/#'+s.id+'.'+s.publicKey)
-    $('scan').hidden=false
-    $('status').textContent='Code expires in 90 seconds.'
-    return
+/* Seyru Standalone PWA — works independently with zero phone dependency.
+ * E2EE: WebCrypto ECDH P-256 + HKDF-SHA256 + AES-256-GCM.
+ * Signaling, messaging, profile sync, media blobs, voice notes, and WebRTC calls all run same-origin.
+ */
+(() => {
+  'use strict';
+
+  const STORE_KEY = 'seyru_standalone_state_v1';
+  const CROCKFORD = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+  const MAX_FILE_BYTES = 8 * 1024 * 1024;
+  const CHUNK_BYTES = 512 * 1024;
+  const QUALITY_PROFILES = {
+    ultra_low_audio: { label: 'Ultra-low audio', audioOnly: true, opus: 8000, ptime: 60, w: 0, h: 0, fps: 0, bps: 0 },
+    low_audio: { label: 'Audio saver (16 kbps)', audioOnly: true, opus: 16000, ptime: 40, w: 0, h: 0, fps: 0, bps: 0 },
+    saver_video: { label: 'Data saver (180p)', audioOnly: false, opus: 24000, ptime: 40, w: 320, h: 180, fps: 10, bps: 140000 },
+    balanced_video: { label: 'Balanced (360p)', audioOnly: false, opus: 32000, ptime: 20, w: 640, h: 360, fps: 18, bps: 420000 },
+    hd_video: { label: 'HD (720p)', audioOnly: false, opus: 48000, ptime: 20, w: 1280, h: 720, fps: 24, bps: 1100000 },
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+
+  let state = null;
+  let activeRoute = null;
+  let mux = null;
+  let muxTimer = null;
+  let pairSession = null;
+  let pairTimer = null;
+  let pendingFile = null;
+  let recorder = null;
+  let recChunks = [];
+  let callState = null;
+  let installEvent = null;
+
+  const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const b64 = (buf) => {
+    const bytes = new Uint8Array(buf);
+    let s = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    return btoa(s);
+  };
+  const fromB64 = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  const hex = (buf) => Array.from(new Uint8Array(buf), (x) => x.toString(16).padStart(2, '0')).join('');
+  const randHex = (n) => hex(crypto.getRandomValues(new Uint8Array(n)));
+  const randToken = () => b64u(crypto.getRandomValues(new Uint8Array(32)));
+  const sha256 = async (data) => new Uint8Array(await crypto.subtle.digest('SHA-256', typeof data === 'string' ? enc.encode(data) : data));
+  const sha256Hex = async (s) => hex(await sha256(s));
+
+  const toast = (msg) => {
+    const el = $('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => { el.hidden = true; }, 3200);
+  };
+
+  const apiBase = () => {
+    if (typeof location !== 'undefined' && (location.origin.startsWith('http://') || location.origin.startsWith('https://'))) {
+      return location.origin;
+    }
+    return 'https://seyru.varjiis.com';
+  };
+
+  const wsUrl = (path) => apiBase().replace(/^http/, 'ws') + path;
+
+  async function api(path, { method = 'GET', bearer = '', body } = {}) {
+    const headers = {};
+    if (bearer) headers.authorization = `Bearer ${bearer}`;
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    const res = await fetch(apiBase() + path, {
+      method,
+      headers,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
   }
-  if(line.startsWith('key.'))return derive(s,bytes(line.slice(4)))
-  const packet=bytes(line)
-  const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:packet.slice(0,12)},s.key,packet.slice(12))
-  if(s!==active)return
-  const m=JSON.parse(new TextDecoder().decode(plain))
-  if(m.seq!==++s.rx)throw Error()
-  if(m.type==='draftAck'){$('note').textContent='Draft on phone. Review it there and tap Send.';return}
-  if(m.type!=='view'||!Array.isArray(m.rows)||document.hidden)throw Error()
-  if(!s.approved){
-    clearTimeout(s.expiry)
-    s.approved=true
-    $('home').hidden=true
-    $('room').hidden=$('composer').hidden=false
-    $('state').textContent='Phone linked · Standard'
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORE_KEY);
+      if (!raw) return null;
+      return JSON.parse(raw);
+    } catch { return null; }
   }
-  const log=$('messages')
-  log.replaceChildren()
-  for(const row of m.rows){
-    const el=document.createElement('article')
-    el.textContent=row.text
-    if(row.out)el.className='mine'
-    log.append(el)
+
+  function saveState() {
+    if (!state) return;
+    localStorage.setItem(STORE_KEY, JSON.stringify(state));
   }
-  if(!m.rows.length)log.textContent='No text previews available. You can write a draft below.'
-  log.scrollTop=log.scrollHeight
-}
-async function link(){
-  if(active)return
-  const s=active={rx:0,seq:0}
-  $('start').hidden=$('intro').hidden=document.querySelector('.art').hidden=true
-  $('join').hidden=false
-  $('status').textContent='Connecting…'
-  const fail=()=>end(s,'Link closed. Keep your phone unlocked and try a new code.')
-  try{
-    s.id=hex(crypto.getRandomValues(new Uint8Array(16)))
-    const keys=await crypto.subtle.generateKey({name:'ECDH',namedCurve:'P-256'},false,['deriveBits'])
-    s.privateKey=keys.privateKey
-    s.publicKey=base64(await crypto.subtle.exportKey('raw',keys.publicKey)).replaceAll('+','-').replaceAll('/','_').replace(/=$/,'')
-    if(active!==s)return
-    s.expiry=setTimeout(fail,90000)
-    const ws=s.ws=new WebSocket('wss://seyru.varjiis.com/v1/web-link')
-    let queue=Promise.resolve()
-    ws.onopen=()=>ws.send(s.id)
-    ws.onmessage=e=>{queue=queue.then(()=>handle(s,e.data)).catch(fail)}
-    ws.onclose=ws.onerror=fail
-    s.beat=setInterval(()=>{if(ws.readyState===1)ws.send('ping')},20000)
-  }catch{fail()}
-}
-$('composer').onsubmit=async e=>{
-  e.preventDefault()
-  const s=active,text=$('body').value.trim()
-  if(!text||!s?.approved||s.busy)return
-  s.busy=true
-  try{
-    const iv=crypto.getRandomValues(new Uint8Array(12))
-    const cipher=await crypto.subtle.encrypt({name:'AES-GCM',iv},s.tx,enc.encode(JSON.stringify({seq:++s.seq,text})))
-    if(active!==s)return
-    s.ws.send(base64([...iv,...new Uint8Array(cipher)]))
-    $('body').value=''
-    $('note').textContent='Waiting for phone…'
-  }catch{end(s,'Draft transfer failed.')}finally{s.busy=false}
-}
-$('start').onclick=link
-if(/^[0-9a-f]{32}\.[A-Za-z0-9_-]{87}$/.test(incoming)){
-  $('headline').textContent='Link this phone'
-  $('intro').textContent='Only continue if you generated this code yourself. Copy it, open a verified Standard chat in Seyru and choose Link browser. Compare both screens before approving.'
-  $('start').textContent='Copy link code'
-  $('start').onclick=async()=>{
-    try{await navigator.clipboard.writeText(incoming);$('status').textContent='Copied. Return to Seyru.'}
-    catch{$('status').textContent=incoming;$('status').style.overflowWrap='anywhere'}
+
+  async function deriveAesKeyFromRaw(raw32) {
+    return crypto.subtle.importKey('raw', raw32, 'AES-GCM', false, ['encrypt', 'decrypt']);
   }
-}
+
+  async function sealJson(raw32, obj) {
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await deriveAesKeyFromRaw(raw32);
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(JSON.stringify(obj)));
+    const out = new Uint8Array(12 + ct.byteLength);
+    out.set(iv, 0);
+    out.set(new Uint8Array(ct), 12);
+    return b64(out);
+  }
+
+  async function openJson(raw32, b64Text) {
+    const raw = fromB64(b64Text);
+    const key = await deriveAesKeyFromRaw(raw32);
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: raw.subarray(0, 12) }, key, raw.subarray(12));
+    return JSON.parse(dec.decode(pt));
+  }
+
+  async function deriveSharedKey(myPrivJwk, peerPubB64, saltText) {
+    const priv = await crypto.subtle.importKey('jwk', myPrivJwk, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    const peer = await crypto.subtle.importKey('raw', fromB64(peerPubB64), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    const bits = await crypto.subtle.deriveBits({ name: 'ECDH', public: peer }, priv, 256);
+    const hkdfKey = await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveBits']);
+    const derived = await crypto.subtle.deriveBits(
+      { name: 'HKDF', hash: 'SHA-256', salt: enc.encode(saltText), info: enc.encode('seyru-pwa-e2ee-v1') },
+      hkdfKey,
+      256,
+    );
+    return new Uint8Array(derived);
+  }
+
+  async function generateP256Pair() {
+    const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    const pubRaw = await crypto.subtle.exportKey('raw', pair.publicKey);
+    const privJwk = await crypto.subtle.exportKey('jwk', pair.privateKey);
+    return { pubB64: b64(pubRaw), privJwk };
+  }
+
+  function newShortId() {
+    const bytes = crypto.getRandomValues(new Uint8Array(10));
+    const chars = Array.from(bytes, (b) => CROCKFORD[b % CROCKFORD.length]).join('');
+    return `SRY-${chars.slice(0, 5)}-${chars.slice(5, 10)}`;
+  }
+
+  function normalizeShortId(input) {
+    const cleaned = String(input || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+    const core = cleaned.startsWith('SRY') && cleaned.length === 13 ? cleaned.slice(3) : cleaned;
+    if (!/^[0-9A-HJKMNP-TV-Z]{10}$/.test(core)) return null;
+    return core;
+  }
+
+  async function deriveFromShortCode(core) {
+    const key = await sha256(`seyru-bundle-key-v1|${core}`);
+    const secret = b64u(await sha256(`seyru-secret-v1|${core}`));
+    const digest = await sha256Hex(secret);
+    const codeDigest = await sha256Hex(`seyru-code-v1|${core}`);
+    return { code: `SRY-${core.slice(0, 5)}-${core.slice(5, 10)}`, key, secret, digest, codeDigest };
+  }
+
+  async function createLocalRoute(mode) {
+    const ownerPub = randToken();
+    const res = await api('/v1/routes', {
+      method: 'POST',
+      body: { ownerPubKey: ownerPub, mode },
+    });
+    return { ...res, ownerPub };
+  }
+
+  function renderAvatar(el, alias, photoUri) {
+    el.replaceChildren();
+    if (photoUri && (photoUri.startsWith('data:image/jpeg;base64,') || photoUri.startsWith('data:image/png;base64,'))) {
+      const img = document.createElement('img');
+      img.src = photoUri;
+      img.alt = '';
+      el.append(img);
+    } else {
+      el.textContent = (alias || '?').trim().charAt(0).toUpperCase() || '?';
+    }
+  }
+
+  function renderApp() {
+    if (!state) {
+      $('welcome').hidden = false;
+      $('app').hidden = true;
+      $('btn-settings').hidden = true;
+      return;
+    }
+    $('welcome').hidden = true;
+    $('app').hidden = false;
+    $('btn-settings').hidden = false;
+    $('mode-select').value = state.mode || 'standard';
+
+    // Me footer
+    const me = $('me-preview');
+    me.replaceChildren();
+    const av = document.createElement('div');
+    av.className = 'avatar';
+    renderAvatar(av, state.profile.displayName || 'You', state.profile.photoDataUri);
+    const txt = document.createElement('span');
+    txt.textContent = state.profile.displayName || 'Anonymous identity';
+    me.append(av, txt);
+
+    // Contacts
+    const list = $('contact-list');
+    list.replaceChildren();
+    if (state.contacts.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'tiny';
+      empty.style.padding = '20px 16px';
+      empty.textContent = 'No contacts yet. Tap + Add to share a Seyru ID or QR code.';
+      list.append(empty);
+    }
+    for (const c of state.contacts) {
+      const row = document.createElement('div');
+      row.className = 'contact-row' + (activeRoute === c.routeId ? ' active' : '');
+      const avEl = document.createElement('div');
+      avEl.className = 'avatar';
+      renderAvatar(avEl, c.alias, c.peerPhoto);
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      const title = document.createElement('b');
+      title.textContent = c.peerName && c.peerName !== c.alias ? `${c.alias} (~${c.peerName})` : c.alias;
+      const sub = document.createElement('small');
+      sub.textContent = c.unread ? `${c.unread} new` : 'Encrypted';
+      meta.append(title, sub);
+      row.append(avEl, meta);
+      row.onclick = () => openChat(c.routeId);
+      list.append(row);
+    }
+
+    if (activeRoute) {
+      const c = state.contacts.find((x) => x.routeId === activeRoute);
+      if (c) {
+        $('app').classList.add('chat-open');
+        $('chat-empty').hidden = true;
+        $('chat-active').hidden = false;
+        renderAvatar($('peer-avatar'), c.alias, c.peerPhoto);
+        $('peer-name').textContent = c.alias;
+        $('peer-sub').textContent = c.peerName && c.peerName !== c.alias ? `~${c.peerName} · E2EE` : 'End-to-end encrypted';
+        renderMessages(c);
+        return;
+      }
+    }
+    $('app').classList.remove('chat-open');
+    $('chat-empty').hidden = false;
+    $('chat-active').hidden = true;
+  }
+
+  function renderMessages(c) {
+    const box = $('messages');
+    box.replaceChildren();
+    for (const m of c.messages || []) {
+      const art = document.createElement('div');
+      art.className = 'bubble' + (m.out ? ' out' : '');
+      if (m.kind === 'media' && m.objectUrl) {
+        if (m.mime.startsWith('image/')) {
+          const img = document.createElement('img');
+          img.className = 'media';
+          img.src = m.objectUrl;
+          img.alt = m.once ? 'View-once photo' : 'Photo';
+          if (m.once) {
+            setTimeout(() => {
+              URL.revokeObjectURL(m.objectUrl);
+              m.objectUrl = '';
+              m.text = 'Opened and cleared';
+              renderMessages(c);
+            }, 10000);
+          }
+          art.append(img);
+        } else if (m.mime.startsWith('audio/')) {
+          const audio = document.createElement('audio');
+          audio.controls = true;
+          audio.src = m.objectUrl;
+          art.append(audio);
+        } else if (m.mime.startsWith('video/')) {
+          const video = document.createElement('video');
+          video.controls = true;
+          video.src = m.objectUrl;
+          art.append(video);
+        } else {
+          const a = document.createElement('a');
+          a.href = m.objectUrl;
+          a.download = m.name || 'attachment';
+          a.textContent = `Download ${m.name || 'file'}`;
+          art.append(a);
+        }
+      } else {
+        art.textContent = m.text || '';
+      }
+      if (m.out) {
+        const st = document.createElement('span');
+        st.className = 'status';
+        st.textContent = m.status || 'sent';
+        art.append(st);
+      }
+      box.append(art);
+    }
+    box.scrollTop = box.scrollHeight;
+  }
+
+  function openChat(routeId) {
+    activeRoute = routeId;
+    const c = state.contacts.find((x) => x.routeId === routeId);
+    if (c) c.unread = 0;
+    saveState();
+    renderApp();
+  }
+
+  function connectMux() {
+    if (!state || !state.contacts.length) {
+      $('conn-pill').textContent = 'Ready';
+      $('conn-pill').classList.remove('warn');
+      return;
+    }
+    if (mux) { try { mux.close(); } catch {} }
+    clearTimeout(muxTimer);
+    $('conn-pill').textContent = 'Connecting…';
+    $('conn-pill').classList.add('warn');
+    const ws = new WebSocket(wsUrl('/v1/mux'));
+    mux = ws;
+    ws.onopen = () => {
+      $('conn-pill').textContent = 'Connected';
+      $('conn-pill').classList.remove('warn');
+      ws.send(JSON.stringify({
+        type: 'subscribe',
+        routes: state.contacts.map((c) => ({
+          routeId: c.routeId,
+          readCapability: c.readCapability,
+          afterSeq: c.afterSeq || 0,
+          liveActive: true,
+        })),
+      }));
+    };
+    ws.onmessage = async (ev) => {
+      try {
+        const frame = JSON.parse(ev.data);
+        if (frame.type === 'envelope') {
+          await handleIncoming(frame);
+          ws.send(JSON.stringify({ type: 'ack', routeId: frame.routeId, deliveryIds: [frame.deliveryId] }));
+        }
+      } catch {}
+    };
+    ws.onclose = () => {
+      if (mux !== ws) return;
+      $('conn-pill').textContent = 'Reconnecting…';
+      $('conn-pill').classList.add('warn');
+      muxTimer = setTimeout(connectMux, 3000);
+    };
+  }
+
+  async function sendEnvelope(contact, obj, liveOnly = false, wakeKind = 'message') {
+    const shared = fromB64(contact.sharedKeyB64);
+    const deliveryId = randHex(16);
+    const sealed = await sealJson(shared, { ...obj, deliveryId });
+    return api('/v1/envelopes', {
+      method: 'POST',
+      bearer: contact.peerWriteCap,
+      body: { routeId: contact.peerRouteId, deliveryId, payloadBase64: sealed, liveOnly, wakeKind },
+    });
+  }
+
+  async function handleIncoming(frame) {
+    const c = state.contacts.find((x) => x.routeId === frame.routeId);
+    if (!c) return;
+    if (frame.seq && frame.seq > (c.afterSeq || 0)) c.afterSeq = frame.seq;
+    const shared = fromB64(c.sharedKeyB64);
+    const msg = await openJson(shared, frame.payloadBase64);
+    if (msg.type === 'text') {
+      c.messages = c.messages || [];
+      c.messages.push({ id: msg.deliveryId, out: false, kind: 'text', text: String(msg.text || '') });
+      if (activeRoute !== c.routeId) c.unread = (c.unread || 0) + 1;
+      await sendEnvelope(c, { type: 'receipt', target: msg.deliveryId }).catch(() => undefined);
+    } else if (msg.type === 'receipt') {
+      const m = (c.messages || []).find((x) => x.id === msg.target);
+      if (m) m.status = 'delivered';
+    } else if (msg.type === 'profile') {
+      c.peerName = String(msg.displayName || '').slice(0, 48);
+      c.peerPhoto = String(msg.photoDataUri || '');
+    } else if (msg.type === 'blob') {
+      await receiveEncryptedBlob(c, msg);
+    } else if (msg.type === 'call') {
+      await handleCallSignal(c, msg);
+    }
+    saveState();
+    renderApp();
+  }
+
+  async function sendEncryptedBlob(contact, fileOrBlob, name, mime, once = false) {
+    if (fileOrBlob.size > MAX_FILE_BYTES) {
+      toast('File exceeds 8 MB limit.');
+      return;
+    }
+    const cek = crypto.getRandomValues(new Uint8Array(32));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const aes = await deriveAesKeyFromRaw(cek);
+    const buf = new Uint8Array(await fileOrBlob.arrayBuffer());
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aes, buf));
+    const blobBytes = new Uint8Array(12 + ct.length);
+    blobBytes.set(iv, 0);
+    blobBytes.set(ct, 12);
+    const shaHex = hex(await sha256(blobBytes));
+    const created = await api('/v1/blobs', {
+      method: 'POST',
+      bearer: contact.peerWriteCap,
+      body: { routeId: contact.peerRouteId, sizeBytes: blobBytes.length, sha256Expected: shaHex },
+    });
+    for (let offset = 0, idx = 0; offset < blobBytes.length; offset += CHUNK_BYTES, idx++) {
+      const chunk = blobBytes.subarray(offset, Math.min(offset + CHUNK_BYTES, blobBytes.length));
+      const res = await fetch(`${apiBase()}/v1/blobs/${created.blobId}/chunks/${idx}`, {
+        method: 'PUT',
+        headers: { authorization: `Bearer ${created.uploadToken}` },
+        body: chunk,
+      });
+      if (!res.ok) throw new Error('Chunk upload failed');
+    }
+    await api(`/v1/blobs/${created.blobId}/finalize`, { method: 'POST', bearer: created.uploadToken });
+    const chunks = Math.ceil(blobBytes.length / CHUNK_BYTES);
+    await sendEnvelope(contact, {
+      type: 'blob',
+      blobId: created.blobId,
+      downloadToken: created.downloadToken,
+      deleteToken: created.deleteToken,
+      cekB64: b64(cek),
+      chunks,
+      mime: mime || 'application/octet-stream',
+      name: String(name || 'file').slice(0, 64),
+      once: Boolean(once),
+    });
+    contact.messages = contact.messages || [];
+    contact.messages.push({
+      id: randHex(8),
+      out: true,
+      kind: 'media',
+      mime,
+      name,
+      once,
+      objectUrl: URL.createObjectURL(fileOrBlob),
+      status: 'sent',
+    });
+    saveState();
+    renderApp();
+  }
+
+  async function receiveEncryptedBlob(contact, msg) {
+    try {
+      const parts = [];
+      let total = 0;
+      for (let i = 0; i < msg.chunks; i++) {
+        const res = await fetch(`${apiBase()}/v1/blobs/${msg.blobId}/chunks/${i}`, {
+          headers: { authorization: `Bearer ${msg.downloadToken}` },
+        });
+        if (!res.ok) return;
+        const arr = new Uint8Array(await res.arrayBuffer());
+        parts.push(arr);
+        total += arr.length;
+      }
+      const joined = new Uint8Array(total);
+      let pos = 0;
+      for (const p of parts) { joined.set(p, pos); pos += p.length; }
+      const aes = await deriveAesKeyFromRaw(fromB64(msg.cekB64));
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: joined.subarray(0, 12) }, aes, joined.subarray(12));
+      const blob = new Blob([pt], { type: msg.mime || 'application/octet-stream' });
+      contact.messages = contact.messages || [];
+      contact.messages.push({
+        id: msg.deliveryId,
+        out: false,
+        kind: 'media',
+        mime: msg.mime || 'application/octet-stream',
+        name: msg.name || 'file',
+        once: Boolean(msg.once),
+        objectUrl: URL.createObjectURL(blob),
+      });
+      await fetch(`${apiBase()}/v1/blobs/${msg.blobId}`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${msg.deleteToken}` },
+      }).catch(() => undefined);
+    } catch { toast('Could not decrypt received attachment.'); }
+  }
+
+  // ---- Independent Pairing (QR + SRY-XXXXX-XXXXX Seyru ID + full SEYRU2 link) ----
+  function resetPairModal(msg = '') {
+    clearInterval(pairTimer);
+    if (pairSession && !pairSession.done) {
+      api(`/v1/invites/${pairSession.inviteId}/cancel`, {
+        method: 'POST',
+        bearer: pairSession.route.readCapability,
+        body: { routeId: pairSession.route.routeId },
+      }).catch(() => undefined);
+    }
+    pairSession = null;
+    $('pair-start').hidden = false;
+    $('pair-waiting').hidden = true;
+    $('pair-compare').hidden = true;
+    $('btn-pair-cancel').hidden = true;
+    $('pair-status').textContent = msg;
+  }
+
+  async function computeSafetyCode(inviteId, role, mine, peerSealed) {
+    const ordered = role === 'creator' ? `${mine}|${peerSealed}` : `${peerSealed}|${mine}`;
+    const h = (await sha256Hex(`seyru-pair-v2|${inviteId}|${ordered}`)).slice(0, 24).toUpperCase();
+    return h.match(/.{1,4}/g).join(' ');
+  }
+
+  async function startCreateInvite() {
+    $('pair-status').textContent = 'Creating secure invite…';
+    try {
+      const codeCore = normalizeShortId(newShortId());
+      const derived = await deriveFromShortCode(codeCore);
+      const route = await createLocalRoute(state.mode || 'standard');
+      const ecdh = await generateP256Pair();
+      const myBundle = { routeId: route.routeId, writeCap: route.writeCapability, pubB64: ecdh.pubB64, role: 'creator' };
+      const sealed = await sealJson(derived.key, myBundle);
+      const inv = await api('/v1/invites', {
+        method: 'POST',
+        bearer: route.readCapability,
+        body: {
+          routeId: route.routeId,
+          inviteSecretDigestHex: derived.digest,
+          shortCodeDigestHex: derived.codeDigest,
+          creatorBundleEnc: sealed,
+        },
+      });
+      const until = Date.parse(inv.expiresAtUtc);
+      const ticket = ['SEYRU2', inv.inviteId, derived.secret, b64u(derived.key), state.mode || 'standard', until].join('.');
+      pairSession = { role: 'creator', route, ecdh, derived, sealed, inviteId: inv.inviteId, ticket, until, done: false };
+      $('pair-start').hidden = true;
+      $('pair-waiting').hidden = false;
+      $('btn-pair-cancel').hidden = false;
+      $('pair-short-code').textContent = derived.code;
+      drawQr($('pair-qr'), ticket);
+      pairTimer = setInterval(pollPair, 1500);
+    } catch { resetPairModal('Could not create invite. Check your connection.'); }
+  }
+
+  async function startRedeemInvite() {
+    const raw = $('pair-input').value.trim();
+    if (!raw) { $('pair-status').textContent = 'Enter a Seyru ID or SEYRU2 invite link.'; return; }
+    $('pair-status').textContent = 'Connecting…';
+    try {
+      let inviteId, key, secret, mode = state.mode || 'standard', until;
+      const core = normalizeShortId(raw);
+      const route = await createLocalRoute(mode);
+      if (core) {
+        const derived = await deriveFromShortCode(core);
+        const found = await api('/v1/invites/lookup', {
+          method: 'POST',
+          bearer: route.readCapability,
+          body: { routeId: route.routeId, codeDigestHex: derived.codeDigest },
+        });
+        inviteId = found.inviteId;
+        until = Date.parse(found.expiresAtUtc);
+        key = derived.key;
+        secret = derived.secret;
+      } else {
+        const parts = raw.split('.');
+        if (parts.length !== 6 || parts[0] !== 'SEYRU2') throw new Error('Invalid format');
+        inviteId = parts[1];
+        secret = parts[2];
+        key = fromB64(parts[3]);
+        mode = parts[4];
+        until = Number(parts[5]);
+      }
+      const ecdh = await generateP256Pair();
+      const myBundle = { routeId: route.routeId, writeCap: route.writeCapability, pubB64: ecdh.pubB64, role: 'redeemer' };
+      const sealed = await sealJson(key, myBundle);
+      const reply = await api('/v1/invites/redeem', {
+        method: 'POST',
+        bearer: route.readCapability,
+        body: { inviteId, inviteSecret: secret, redeemerRouteId: route.routeId, redeemerBundleEnc: sealed },
+      });
+      const peerBundle = await openJson(key, reply.creatorBundleEnc);
+      const safety = await computeSafetyCode(inviteId, 'redeemer', sealed, reply.creatorBundleEnc);
+      pairSession = {
+        role: 'redeemer', route, ecdh, key, sealed, inviteId, until,
+        peerSealed: reply.creatorBundleEnc, peerBundle, safety, done: false,
+      };
+      $('pair-start').hidden = true;
+      $('pair-compare').hidden = false;
+      $('btn-pair-cancel').hidden = false;
+      $('pair-safety').textContent = safety;
+    } catch { resetPairModal('Invite not found, invalid, or expired. Ask for a fresh code.'); }
+  }
+
+  async function pollPair() {
+    if (!pairSession || pairSession.done) return;
+    if (Date.now() >= pairSession.until) { resetPairModal('Invite expired.'); return; }
+    try {
+      const st = await api(`/v1/invites/${pairSession.inviteId}/status`, {
+        method: 'POST',
+        bearer: pairSession.route.readCapability,
+        body: { routeId: pairSession.route.routeId },
+      });
+      if (pairSession.role === 'creator' && st.status === 'redeemed' && !pairSession.peerBundle) {
+        const peerBundle = await openJson(pairSession.derived.key, st.redeemerBundleEnc);
+        const safety = await computeSafetyCode(pairSession.inviteId, 'creator', pairSession.sealed, st.redeemerBundleEnc);
+        pairSession.peerSealed = st.redeemerBundleEnc;
+        pairSession.peerBundle = peerBundle;
+        pairSession.safety = safety;
+        $('pair-waiting').hidden = true;
+        $('pair-compare').hidden = false;
+        $('pair-safety').textContent = safety;
+      }
+      if (pairSession.approved && st.status === 'confirmed' && st.creatorConfirmed && st.redeemerConfirmed) {
+        const shared = await deriveSharedKey(pairSession.ecdh.privJwk, pairSession.peerBundle.pubB64, pairSession.inviteId);
+        state.contacts.push({
+          routeId: pairSession.route.routeId,
+          readCapability: pairSession.route.readCapability,
+          writeCapability: pairSession.route.writeCapability,
+          peerRouteId: pairSession.peerBundle.routeId,
+          peerWriteCap: pairSession.peerBundle.writeCap,
+          sharedKeyB64: b64(shared),
+          alias: pairSession.alias || 'Contact',
+          peerName: '',
+          peerPhoto: '',
+          afterSeq: 0,
+          messages: [],
+        });
+        pairSession.done = true;
+        clearInterval(pairTimer);
+        saveState();
+        $('dlg-pair').close();
+        toast('Contact added!');
+        connectMux();
+        renderApp();
+        await broadcastProfile();
+      }
+    } catch {}
+  }
+
+  async function confirmPair() {
+    if (!pairSession) return;
+    const alias = $('pair-alias').value.trim();
+    if (!alias) { toast('Enter a name for this contact.'); return; }
+    pairSession.alias = alias;
+    pairSession.approved = true;
+    await api(`/v1/invites/${pairSession.inviteId}/confirm`, {
+      method: 'POST',
+      bearer: pairSession.route.readCapability,
+      body: { routeId: pairSession.route.routeId },
+    });
+    toast('Waiting for their approval…');
+    await pollPair();
+  }
+
+  function drawQr(canvas, text) {
+    if (typeof qrcode !== 'function') return;
+    const qr = qrcode(0, 'M');
+    qr.addData(text);
+    qr.make();
+    const count = qr.getModuleCount();
+    const scale = Math.max(2, Math.floor(220 / (count + 8)));
+    const size = (count + 8) * scale;
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, size, size);
+    ctx.fillStyle = '#071719';
+    for (let r = 0; r < count; r++) {
+      for (let c = 0; c < count; c++) {
+        if (qr.isDark(r, c)) ctx.fillRect((c + 4) * scale, (r + 4) * scale, scale, scale);
+      }
+    }
+  }
+
+  // ---- Profile sync ----
+  async function broadcastProfile() {
+    if (!state) return;
+    const payload = {
+      type: 'profile',
+      displayName: state.profile.shareName ? state.profile.displayName : '',
+      photoDataUri: state.profile.sharePhoto ? state.profile.photoDataUri : '',
+    };
+    for (const c of state.contacts) {
+      await sendEnvelope(c, payload).catch(() => undefined);
+    }
+  }
+
+  // ---- Real WebRTC Calling + Adaptive Quality ----
+  function tuneSdp(sdp, stageKey) {
+    const p = QUALITY_PROFILES[stageKey] || QUALITY_PROFILES.balanced_video;
+    return sdp.split(/\r?\n/).map((line) => {
+      if (line.startsWith('a=fmtp:') && line.includes('minptime=')) {
+        return `${line.split(' ')[0]} minptime=${p.ptime};useinbandfec=1;usedtx=1;stereo=0;cbr=0;maxaveragebitrate=${p.opus}`;
+      }
+      if (line.startsWith('b=AS:') && !p.audioOnly) return `b=AS:${Math.round(p.bps / 1000)}`;
+      return line;
+    }).join('\r\n');
+  }
+
+  async function applyQuality(stageKey) {
+    if (!callState || !callState.pc) return;
+    const key = stageKey === 'auto' ? (callState.video ? 'balanced_video' : 'low_audio') : stageKey;
+    const p = QUALITY_PROFILES[key] || QUALITY_PROFILES.balanced_video;
+    for (const sender of callState.pc.getSenders()) {
+      if (!sender.track) continue;
+      if (sender.track.kind === 'video') {
+        sender.track.enabled = callState.camOn && !p.audioOnly;
+        const params = sender.getParameters();
+        if (params.encodings && params.encodings[0]) {
+          params.encodings[0].maxBitrate = p.bps;
+          params.encodings[0].maxFramerate = p.fps;
+          await sender.setParameters(params).catch(() => undefined);
+        }
+      }
+    }
+    $('call-state').textContent = `Connected · ${p.label}`;
+  }
+
+  async function startCall(video) {
+    const c = state.contacts.find((x) => x.routeId === activeRoute);
+    if (!c) return;
+    try {
+      const created = await api('/v1/calls', {
+        method: 'POST',
+        bearer: c.peerWriteCap,
+        body: { callerRouteId: c.routeId, calleeRouteId: c.peerRouteId },
+      });
+      callState = { pc: null, stream: null, contact: c, callId: created.callId, video, camOn: video, muted: false };
+      await sendEnvelope(c, { type: 'call', action: 'invite', callId: created.callId, video }, true, 'call');
+      $('call-peer').textContent = c.alias;
+      $('call-state').textContent = 'Calling…';
+      $('btn-call-accept').hidden = true;
+      $('dlg-call').showModal();
+    } catch { toast('Could not start call. Check your connection and try again.'); endCall(false); }
+  }
+
+  async function openCallPeerConnection(c, callId, video) {
+    const turn = await api('/v1/turn', {
+      method: 'POST',
+      bearer: c.readCapability,
+      body: { routeId: c.routeId, callId },
+    });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: video ? { width: 640, height: 360 } : false });
+    const pc = new RTCPeerConnection({
+      iceServers: [{ urls: turn.uris, username: turn.username, credential: turn.credential }],
+      iceTransportPolicy: state.mode === 'standard' ? 'all' : 'relay',
+    });
+    callState.pc = pc;
+    callState.stream = stream;
+    stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+    $('local-video').srcObject = stream;
+    pc.ontrack = (ev) => { $('remote-video').srcObject = ev.streams[0]; };
+    pc.onicecandidate = (ev) => {
+      if (ev.candidate) sendEnvelope(c, { type: 'call', action: 'ice', callId, candidate: ev.candidate }, true, 'call').catch(() => undefined);
+    };
+    return pc;
+  }
+
+  async function handleCallSignal(c, msg) {
+    if (msg.action === 'invite') {
+      if (callState) return;
+      callState = { contact: c, callId: msg.callId, video: Boolean(msg.video), camOn: Boolean(msg.video), muted: false };
+      $('call-peer').textContent = `${c.alias} (${msg.video ? 'Video' : 'Voice'} call)`;
+      $('call-state').textContent = 'Incoming call…';
+      $('btn-call-accept').hidden = false;
+      $('dlg-call').showModal();
+    } else if (msg.action === 'accepted' && callState && !callState.pc) {
+      const pc = await openCallPeerConnection(c, callState.callId, callState.video);
+      const offer = await pc.createOffer();
+      offer.sdp = tuneSdp(offer.sdp, $('call-quality').value === 'auto' ? (callState.video ? 'balanced_video' : 'low_audio') : $('call-quality').value);
+      await pc.setLocalDescription(offer);
+      await sendEnvelope(c, { type: 'call', action: 'offer', callId: callState.callId, video: callState.video, sdp: offer.sdp }, true, 'call');
+      $('call-state').textContent = 'Connecting encrypted media…';
+    } else if (msg.action === 'offer' && callState) {
+      const pc = callState.pc || await openCallPeerConnection(c, callState.callId, callState.video);
+      await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
+      const answer = await pc.createAnswer();
+      answer.sdp = tuneSdp(answer.sdp, $('call-quality').value === 'auto' ? (callState.video ? 'balanced_video' : 'low_audio') : $('call-quality').value);
+      await pc.setLocalDescription(answer);
+      await sendEnvelope(c, { type: 'call', action: 'answer', callId: callState.callId, sdp: answer.sdp }, true, 'call');
+      await applyQuality($('call-quality').value);
+    } else if (msg.action === 'answer' && callState?.pc) {
+      await callState.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+      await applyQuality($('call-quality').value);
+    } else if (msg.action === 'ice' && callState?.pc && msg.candidate) {
+      await callState.pc.addIceCandidate(msg.candidate).catch(() => undefined);
+    } else if (msg.action === 'end') {
+      endCall(false);
+      toast('Call ended');
+    }
+  }
+
+  async function acceptCall() {
+    if (!callState) return;
+    const { contact: c, callId, video } = callState;
+    try {
+      await api(`/v1/calls/${callId}/accept`, { method: 'POST', bearer: c.readCapability, body: { routeId: c.routeId } });
+      await openCallPeerConnection(c, callId, video);
+      $('btn-call-accept').hidden = true;
+      $('call-state').textContent = 'Connecting encrypted media…';
+      await sendEnvelope(c, { type: 'call', action: 'accepted', callId }, true, 'call');
+    } catch { toast('Could not accept call.'); endCall(true); }
+  }
+
+  function endCall(notify = true) {
+    if (!callState) return;
+    if (notify && callState.contact && callState.callId) {
+      sendEnvelope(callState.contact, { type: 'call', action: 'end', callId: callState.callId }, true, 'call').catch(() => undefined);
+      api(`/v1/calls/${callState.callId}/end`, { method: 'POST', bearer: callState.contact.readCapability, body: { routeId: callState.contact.routeId } }).catch(() => undefined);
+    }
+    callState.pc?.close();
+    callState.stream?.getTracks().forEach((t) => t.stop());
+    $('local-video').srcObject = null;
+    $('remote-video').srcObject = null;
+    callState = null;
+    if ($('dlg-call').open) $('dlg-call').close();
+  }
+
+  // ---- Wire DOM events ----
+  function wire() {
+    document.querySelectorAll('[data-close]').forEach((btn) => {
+      btn.onclick = () => {
+        const id = btn.getAttribute('data-close');
+        if (id === 'dlg-pair') resetPairModal();
+        $(id).close();
+      };
+    });
+
+    $('btn-create-id').onclick = () => {
+      state = {
+        mode: 'standard',
+        profile: { displayName: '', photoDataUri: '', shareName: true, sharePhoto: true },
+        contacts: [],
+      };
+      saveState();
+      renderApp();
+      connectMux();
+    };
+
+    $('btn-add-contact').onclick = () => { resetPairModal(); $('dlg-pair').showModal(); };
+    $('btn-pair-create').onclick = startCreateInvite;
+    $('btn-pair-redeem').onclick = startRedeemInvite;
+    $('btn-pair-confirm').onclick = confirmPair;
+    $('btn-pair-cancel').onclick = () => resetPairModal('Pairing cancelled.');
+    $('btn-copy-id').onclick = () => navigator.clipboard?.writeText($('pair-short-code').textContent).then(() => toast('Seyru ID copied'));
+    $('btn-copy-link').onclick = () => pairSession && navigator.clipboard?.writeText(pairSession.ticket).then(() => toast('Invite link copied'));
+    $('btn-back-list').onclick = () => { activeRoute = null; renderApp(); };
+
+    $('btn-send').onclick = async () => {
+      const c = state?.contacts.find((x) => x.routeId === activeRoute);
+      if (!c) return;
+      if (pendingFile) {
+        const { file, once } = pendingFile;
+        pendingFile = null;
+        $('attach-preview').hidden = true;
+        await sendEncryptedBlob(c, file, file.name, file.type, once).catch(() => toast('Upload failed.'));
+        return;
+      }
+      const text = $('msg-input').value.trim();
+      if (!text) return;
+      $('msg-input').value = '';
+      const msgObj = { type: 'text', text };
+      const local = { id: randHex(8), out: true, kind: 'text', text, status: 'sending' };
+      c.messages = c.messages || [];
+      c.messages.push(local);
+      renderMessages(c);
+      try {
+        await sendEnvelope(c, msgObj, state.mode === 'maximum');
+        local.status = 'sent';
+      } catch { local.status = 'failed'; }
+      saveState();
+      renderMessages(c);
+    };
+
+    $('msg-input').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('btn-send').click(); } };
+    $('btn-attach').onclick = () => $('file-input').click();
+    $('file-input').onchange = () => {
+      const file = $('file-input').files?.[0];
+      if (!file) return;
+      pendingFile = { file, once: false };
+      $('attach-label').textContent = `${file.name} (${Math.ceil(file.size / 1024)} KB)`;
+      $('attach-once').checked = false;
+      $('attach-preview').hidden = false;
+      $('file-input').value = '';
+    };
+    $('attach-once').onchange = () => { if (pendingFile) pendingFile.once = $('attach-once').checked; };
+    $('attach-cancel').onclick = () => { pendingFile = null; $('attach-preview').hidden = true; };
+
+    $('btn-mic').onclick = async () => {
+      const c = state?.contacts.find((x) => x.routeId === activeRoute);
+      if (!c) return;
+      if (recorder && recorder.state === 'recording') {
+        recorder.stop();
+        $('btn-mic').textContent = 'Mic';
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        recChunks = [];
+        const mr = new MediaRecorder(stream);
+        recorder = mr;
+        mr.ondataavailable = (e) => { if (e.data.size) recChunks.push(e.data); };
+        mr.onstop = async () => {
+          stream.getTracks().forEach((t) => t.stop());
+          const blob = new Blob(recChunks, { type: mr.mimeType || 'audio/webm' });
+          await sendEncryptedBlob(c, blob, `voice-${Date.now()}.webm`, blob.type, false).catch(() => toast('Voice note failed.'));
+        };
+        mr.start();
+        $('btn-mic').textContent = 'Stop';
+        toast('Recording voice note…');
+      } catch { toast('Allow microphone access to record voice notes.'); }
+    };
+
+    $('btn-delete-chat').onclick = () => {
+      if (!activeRoute || !state) return;
+      state.contacts = state.contacts.filter((x) => x.routeId !== activeRoute);
+      activeRoute = null;
+      saveState();
+      renderApp();
+      connectMux();
+      toast('Conversation deleted');
+    };
+
+    $('btn-settings').onclick = () => {
+      if (!state) return;
+      $('profile-name-input').value = state.profile.displayName || '';
+      $('toggle-share-name').checked = state.profile.shareName !== false;
+      $('toggle-share-photo').checked = state.profile.sharePhoto !== false;
+      renderAvatar($('my-avatar-preview'), state.profile.displayName || 'You', state.profile.photoDataUri);
+      $('dlg-profile').showModal();
+    };
+    $('btn-profile-photo').onclick = () => $('profile-photo-input').click();
+    $('profile-photo-input').onchange = () => {
+      const file = $('profile-photo-input').files?.[0];
+      if (!file || !state) return;
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement('canvas');
+        const side = Math.min(img.width, img.height);
+        c.width = 256;
+        c.height = 256;
+        c.getContext('2d').drawImage(img, (img.width - side) / 2, (img.height - side) / 2, side, side, 0, 0, 256, 256);
+        state.profile.photoDataUri = c.toDataURL('image/jpeg', 0.78);
+        renderAvatar($('my-avatar-preview'), state.profile.displayName || 'You', state.profile.photoDataUri);
+        URL.revokeObjectURL(img.src);
+      };
+      img.src = URL.createObjectURL(file);
+    };
+    $('btn-profile-photo-clear').onclick = () => {
+      if (!state) return;
+      state.profile.photoDataUri = '';
+      renderAvatar($('my-avatar-preview'), state.profile.displayName || 'You', '');
+    };
+    $('btn-profile-save').onclick = async () => {
+      if (!state) return;
+      state.profile.displayName = $('profile-name-input').value.trim().slice(0, 48);
+      state.profile.shareName = $('toggle-share-name').checked;
+      state.profile.sharePhoto = $('toggle-share-photo').checked;
+      state.mode = $('mode-select').value;
+      saveState();
+      renderApp();
+      await broadcastProfile();
+      $('dlg-profile').close();
+      toast('Profile saved & synced');
+    };
+    $('btn-erase-all').onclick = () => {
+      localStorage.removeItem(STORE_KEY);
+      state = null;
+      activeRoute = null;
+      if (mux) { try { mux.close(); } catch {} }
+      $('dlg-profile').close();
+      renderApp();
+      toast('Local identity erased');
+    };
+
+    $('btn-call-audio').onclick = () => startCall(false);
+    $('btn-call-video').onclick = () => startCall(true);
+    $('btn-call-accept').onclick = acceptCall;
+    $('btn-call-end').onclick = () => endCall(true);
+    $('btn-call-mute').onclick = () => {
+      if (!callState?.stream) return;
+      callState.muted = !callState.muted;
+      callState.stream.getAudioTracks().forEach((t) => { t.enabled = !callState.muted; });
+      $('btn-call-mute').textContent = callState.muted ? 'Unmute' : 'Mute';
+    };
+    $('btn-call-cam').onclick = () => {
+      if (!callState?.stream) return;
+      callState.camOn = !callState.camOn;
+      callState.stream.getVideoTracks().forEach((t) => { t.enabled = callState.camOn; });
+      $('btn-call-cam').textContent = callState.camOn ? 'Camera off' : 'Camera on';
+    };
+    $('call-quality').onchange = () => applyQuality($('call-quality').value);
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      installEvent = e;
+      $('install').hidden = false;
+    });
+    $('install').onclick = async () => {
+      if (!installEvent) return;
+      installEvent.prompt();
+      installEvent = null;
+      $('install').hidden = true;
+    };
+  }
+
+  // Expose minimal pure helpers for automated testing
+  if (typeof globalThis !== 'undefined') {
+    globalThis.__seyruWeb = { normalizeShortId, deriveFromShortCode, sealJson, openJson, tuneSdp, newShortId };
+  }
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+  }
+  if (typeof document !== 'undefined' && document.readyState !== 'loading') {
+    state = loadState();
+    wire();
+    renderApp();
+    if (state) connectMux();
+  } else if (typeof document !== 'undefined') {
+    document.addEventListener('DOMContentLoaded', () => {
+      state = loadState();
+      wire();
+      renderApp();
+      if (state) connectMux();
+    });
+  }
+})();

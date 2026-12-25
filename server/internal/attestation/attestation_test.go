@@ -47,6 +47,21 @@ func TestEmbeddedAppleAppAttestRootCAParses(t *testing.T) {
 	}
 }
 
+func TestMatchesAnyDigestHexAndBase64URL(t *testing.T) {
+	hexColon := "53:65:41:57:B5:9A:25:6C:24:4A:6F:19:A0:9C:CC:A8:DA:87:2E:51:03:E3:87:4B:5B:DB:02:4D:4F:E5:E9:E5"
+	b64url := "U2VBV7WaJWwkSm8ZoJzMqNqHLlED44dLW9sCTU_l6eU"
+	other := "Iw4EJ4BoUc66hazk10TAmV59E6u949myl74QhHR7Hio"
+	if !matchesAnyDigest([]string{hexColon}, []string{b64url}) {
+		t.Fatal("expected colon-hex fingerprint to match Play Integrity base64url digest")
+	}
+	if !matchesAnyDigest([]string{b64url}, []string{hexColon}) {
+		t.Fatal("expected base64url digest to match colon-hex fingerprint")
+	}
+	if matchesAnyDigest([]string{hexColon}, []string{other}) {
+		t.Fatal("expected mismatched digest to be rejected")
+	}
+}
+
 func TestHealthOnlyAndDummyKeyFailClosed(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	pubB64, popSig, _ := signPoP(t, priv, pub, "nonce-1", ExpectedAppID)

@@ -2,6 +2,8 @@ import React, { useCallback, useEffect, useReducer, useRef, useState } from 'rea
 import { Alert, AppState, BackHandler, Linking, Platform } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { SeyruSyncCoordinator } from './api/syncCoordinator';
+import { SeyruWebRtcSession, type CallSignalPayload } from './calls/webrtcEngine';
+import type { CallQualityStageId } from './calls/adaptiveQuality';
 import {
   NativeBridgeUnavailableError,
   seyruBridge,
@@ -51,6 +53,13 @@ export function App(): React.JSX.Element {
   const syncRef = useRef<SeyruSyncCoordinator | null>(null);
 
   const refreshContactsRef = useRef<((generation: number) => Promise<void>) | null>(null);
+  const rtcRef = useRef<SeyruWebRtcSession | null>(null);
+  const activeServerCallIdRef = useRef<string | null>(null);
+  const pendingCallRef = useRef<{ routeId: string; callId: string; video: boolean; offerSdp?: string } | null>(null);
+  const outgoingCallMetaRef = useRef<{ routeId: string; callId: string; relayOnly: boolean; video: boolean } | null>(null);
+  const [callQualityStage, setCallQualityStage] = useState<CallQualityStageId>('balanced_video');
+  const [voiceHandle, setVoiceHandle] = useState<string | null>(null);
+  const handleCallSignalRef = useRef<((routeId: string, signal: CallSignalPayload) => void) | null>(null);
   if (!syncRef.current) {
     syncRef.current = new SeyruSyncCoordinator(seyruBridge, {
       onMessageUpdated: (routeId, message) => dispatch({type:'MESSAGE_UPSERT',routeId,message}),
@@ -64,6 +73,9 @@ export function App(): React.JSX.Element {
         if (guardRef.current.state === 'VISIBLE') {
           void refreshContactsRef.current?.(guardRef.current.sessionGeneration);
         }
+      },
+      onCallSignal: (routeId, signal) => {
+        handleCallSignalRef.current?.(routeId, signal);
       },
       onConnectivityChanged: (network) => dispatch({ type: 'SET_NETWORK', network }),
     });
@@ -274,6 +286,90 @@ export function App(): React.JSX.Element {
     }
   }, []);
   refreshContactsRef.current = refreshContacts;
+
+  handleCallSignalRef.current = (routeId, signal) => {
+    if (guardRef.current.state !== 'VISIBLE' || signal.action === 'ping') {
+      return;
+    }
+    if (signal.action === 'invite' && signal.callId) {
+      if (rtcRef.current || activeServerCallIdRef.current) {
+        return;
+      }
+      pendingCallRef.current = {
+        routeId,
+        callId: signal.callId,
+        video: Boolean(signal.video),
+      };
+      activeServerCallIdRef.current = signal.callId;
+      dispatch({
+        type: 'CALL_UPDATED',
+        call: {
+          callHandle: signal.callId,
+          routeId,
+          isVideo: Boolean(signal.video),
+          relayOnly: guardRef.current.mode !== 'standard',
+          state: 'incoming',
+          muted: false,
+          cameraEnabled: Boolean(signal.video),
+          speakerEnabled: false,
+          audioRouteLabel: 'Earpiece',
+          durationSeconds: 0,
+          heldCountdownSeconds: 15,
+        },
+      });
+      dispatch({ type: 'NAVIGATE', route: { name: 'call', routeId, callHandle: signal.callId } });
+      return;
+    }
+    if (signal.action === 'accepted' && signal.callId) {
+      const meta = outgoingCallMetaRef.current;
+      const readCap = syncRef.current?.getReadCapability(routeId);
+      if (meta && meta.callId === signal.callId && rtcRef.current && readCap) {
+        void rtcRef.current
+          .startOutgoing(readCap, guardRef.current.mode, meta.relayOnly)
+          .catch(() => undefined);
+      }
+      return;
+    }
+    if (signal.action === 'offer' && signal.sdp) {
+      if (rtcRef.current) {
+        void rtcRef.current.handleRemoteSignal(signal);
+        return;
+      }
+      pendingCallRef.current = {
+        routeId,
+        callId: signal.callId,
+        video: Boolean(signal.video),
+        offerSdp: signal.sdp,
+      };
+      activeServerCallIdRef.current = signal.callId;
+      dispatch({
+        type: 'CALL_UPDATED',
+        call: {
+          callHandle: signal.callId,
+          routeId,
+          isVideo: Boolean(signal.video),
+          relayOnly: guardRef.current.mode !== 'standard',
+          state: 'incoming',
+          muted: false,
+          cameraEnabled: Boolean(signal.video),
+          speakerEnabled: false,
+          audioRouteLabel: 'Earpiece',
+          durationSeconds: 0,
+          heldCountdownSeconds: 15,
+        },
+      });
+      dispatch({ type: 'NAVIGATE', route: { name: 'call', routeId, callHandle: signal.callId } });
+      return;
+    }
+    if (signal.action === 'end') {
+      activeServerCallIdRef.current = null;
+      pendingCallRef.current = null;
+      outgoingCallMetaRef.current = null;
+    }
+    if (rtcRef.current) {
+      void rtcRef.current.handleRemoteSignal(signal);
+    }
+  };
 
   const refreshAccess = async () => {
     const capabilities = await seyruBridge.getCapabilities();
@@ -545,13 +641,65 @@ export function App(): React.JSX.Element {
           peerPhotoUri={contact?.peerPhotoDataUri}
           mode={state.guard.mode}
           call={activeCall}
+          qualityStage={callQualityStage}
+          onChangeQualityPreset={(preset) => {
+            void rtcRef.current?.setQualityPreset(preset);
+          }}
           onAccept={() => {
             void withMedia(activeCall.isVideo, true)
-              .then((bridge) => bridge.acceptCall(activeCall.callHandle, state.guard.sessionGeneration))
+              .then(async (bridge) => {
+                const pending = pendingCallRef.current;
+                pendingCallRef.current = null;
+                const readCap = syncRef.current?.getReadCapability(r.routeId);
+                if (pending && readCap && syncRef.current) {
+                  await syncRef.current.acceptServerCall(r.routeId, pending.callId);
+                  activeServerCallIdRef.current = pending.callId;
+                  const session = new SeyruWebRtcSession(
+                    syncRef.current.gateway,
+                    {
+                      sendSignal: (rid, sig) => syncRef.current!.sendCallSignal(rid, sig, state.guard.sessionGeneration),
+                      onStageChanged: (stage) => setCallQualityStage(stage),
+                      onRemoteEnded: () => {
+                        rtcRef.current = null;
+                        activeServerCallIdRef.current = null;
+                        pendingCallRef.current = null;
+                        dispatch({ type: 'CALL_UPDATED', call: null });
+                        dispatch({ type: 'NAVIGATE', route: { name: 'chat', routeId: r.routeId } });
+                      },
+                    },
+                    r.routeId,
+                    pending.callId,
+                    pending.video,
+                  );
+                  rtcRef.current = session;
+                  setCallQualityStage(session.currentStage);
+                  if (pending.offerSdp) {
+                    await session.acceptIncoming(readCap, state.guard.mode, state.guard.mode !== 'standard', pending.offerSdp);
+                  } else {
+                    await session.prepareIncoming(readCap, state.guard.mode, state.guard.mode !== 'standard');
+                    await syncRef.current.sendCallSignal(
+                      r.routeId,
+                      { action: 'accepted', callId: pending.callId },
+                      state.guard.sessionGeneration,
+                    );
+                  }
+                  return { ...activeCall, state: 'active' as const };
+                }
+                return bridge.acceptCall(activeCall.callHandle, state.guard.sessionGeneration);
+              })
               .then((next) => dispatch({ type: 'CALL_UPDATED', call: next }))
               .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
           }}
           onDecline={() => {
+            const serverCallId = activeServerCallIdRef.current;
+            rtcRef.current?.close(true);
+            rtcRef.current = null;
+            pendingCallRef.current = null;
+            outgoingCallMetaRef.current = null;
+            activeServerCallIdRef.current = null;
+            if (serverCallId) {
+              void syncRef.current?.endServerCall(r.routeId, serverCallId);
+            }
             void seyruBridge
               .declineCall(activeCall.callHandle)
               .then(() => {
@@ -564,6 +712,7 @@ export function App(): React.JSX.Element {
               .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
           }}
           onToggleMute={() => {
+            rtcRef.current?.setMuted(!activeCall.muted);
             void seyruBridge
               .setCallMuted(
                 activeCall.callHandle,
@@ -571,17 +720,20 @@ export function App(): React.JSX.Element {
                 state.guard.sessionGeneration,
               )
               .then((next) => dispatch({ type: 'CALL_UPDATED', call: next }))
-              .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
+              .catch(() => dispatch({ type: 'CALL_UPDATED', call: { ...activeCall, muted: !activeCall.muted } }));
           }}
           onToggleVideo={() => {
             void withMedia(!activeCall.cameraEnabled, false)
-              .then((bridge) => bridge.setCallVideoEnabled(
-                activeCall.callHandle,
-                !activeCall.cameraEnabled,
-                state.guard.sessionGeneration,
-              ))
+              .then((bridge) => {
+                rtcRef.current?.setVideoEnabled(!activeCall.cameraEnabled);
+                return bridge.setCallVideoEnabled(
+                  activeCall.callHandle,
+                  !activeCall.cameraEnabled,
+                  state.guard.sessionGeneration,
+                );
+              })
               .then((next) => dispatch({ type: 'CALL_UPDATED', call: next }))
-              .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
+              .catch(() => dispatch({ type: 'CALL_UPDATED', call: { ...activeCall, cameraEnabled: !activeCall.cameraEnabled } }));
           }}
           onToggleSpeaker={() => {
             void seyruBridge
@@ -594,12 +746,22 @@ export function App(): React.JSX.Element {
               .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
           }}
           onFlipCamera={() => {
+            rtcRef.current?.flipCamera();
             void seyruBridge
               .flipCallCamera(activeCall.callHandle, state.guard.sessionGeneration)
               .then((next) => dispatch({ type: 'CALL_UPDATED', call: next }))
               .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
           }}
           onEndCall={() => {
+            const serverCallId = activeServerCallIdRef.current;
+            rtcRef.current?.close(true);
+            rtcRef.current = null;
+            pendingCallRef.current = null;
+            outgoingCallMetaRef.current = null;
+            activeServerCallIdRef.current = null;
+            if (serverCallId) {
+              void syncRef.current?.endServerCall(r.routeId, serverCallId);
+            }
             void seyruBridge
               .endCall(activeCall.callHandle)
               .catch(() => undefined)
@@ -727,6 +889,35 @@ export function App(): React.JSX.Element {
               .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
           }}
           coordinator={syncRef.current}
+          isRecordingVoice={voiceHandle !== null}
+          onStartVoiceNote={() => {
+            void withMedia(false, true)
+              .then((bridge) => bridge.startVoiceRecording(r.routeId, state.guard.sessionGeneration))
+              .then((res) => setVoiceHandle(res.recordingHandle))
+              .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
+          }}
+          onStopVoiceNote={() => {
+            const handle = voiceHandle;
+            setVoiceHandle(null);
+            if (!handle) {
+              return;
+            }
+            void seyruBridge
+              .stopAndSendVoiceRecording(handle, 'Voice note', state.guard.sessionGeneration)
+              .then(async (msg) => {
+                dispatch({ type: 'MESSAGE_UPSERT', routeId: r.routeId, message: msg });
+                const session = await syncRef.current?.media(r.routeId, state.guard.sessionGeneration).catch(() => undefined);
+                if (session) {
+                  session.visible = true;
+                  await session.claim().catch(() => undefined);
+                  const draftItem = session.items.find((it) => it.out && it.state === 'draft' && it.ext === 'm4a');
+                  if (draftItem) {
+                    await session.offer(draftItem).catch(() => undefined);
+                  }
+                }
+              })
+              .catch((err) => dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) }));
+          }}
           onOpenViewOnceMedia={(messageHandle) => {
             void seyruBridge
               .openViewOnceMedia(messageHandle, state.guard.sessionGeneration)
@@ -745,12 +936,35 @@ export function App(): React.JSX.Element {
           }}
           onStartVoiceCall={() => {
             void withMedia(false, true)
-              .then((bridge) => bridge.startCall(
-                r.routeId,
-                false,
-                state.guard.mode !== 'standard' ? true : !state.directConnectionEnabled && state.relayCallsDefault,
-                state.guard.sessionGeneration,
-              ))
+              .then(async (bridge) => {
+                const relayOnly = state.guard.mode !== 'standard' ? true : !state.directConnectionEnabled && state.relayCallsDefault;
+                const call = await bridge.startCall(r.routeId, false, relayOnly, state.guard.sessionGeneration);
+                const serverCallId = await syncRef.current?.initiateServerCall(r.routeId, false, state.guard.sessionGeneration);
+                if (serverCallId && syncRef.current) {
+                  activeServerCallIdRef.current = serverCallId;
+                  outgoingCallMetaRef.current = { routeId: r.routeId, callId: serverCallId, relayOnly, video: false };
+                  const session = new SeyruWebRtcSession(
+                    syncRef.current.gateway,
+                    {
+                      sendSignal: (rid, sig) => syncRef.current!.sendCallSignal(rid, sig, state.guard.sessionGeneration),
+                      onStageChanged: (stage) => setCallQualityStage(stage),
+                      onRemoteEnded: () => {
+                        rtcRef.current = null;
+                        activeServerCallIdRef.current = null;
+                        outgoingCallMetaRef.current = null;
+                        dispatch({ type: 'CALL_UPDATED', call: null });
+                        dispatch({ type: 'NAVIGATE', route: { name: 'chat', routeId: r.routeId } });
+                      },
+                    },
+                    r.routeId,
+                    serverCallId,
+                    false,
+                  );
+                  rtcRef.current = session;
+                  setCallQualityStage(session.currentStage);
+                }
+                return call;
+              })
               .then((call) => {
                 dispatch({ type: 'CALL_UPDATED', call });
                 dispatch({
@@ -762,12 +976,35 @@ export function App(): React.JSX.Element {
           }}
           onStartVideoCall={() => {
             void withMedia(true, true)
-              .then((bridge) => bridge.startCall(
-                r.routeId,
-                true,
-                state.guard.mode !== 'standard' ? true : !state.directConnectionEnabled && state.relayCallsDefault,
-                state.guard.sessionGeneration,
-              ))
+              .then(async (bridge) => {
+                const relayOnly = state.guard.mode !== 'standard' ? true : !state.directConnectionEnabled && state.relayCallsDefault;
+                const call = await bridge.startCall(r.routeId, true, relayOnly, state.guard.sessionGeneration);
+                const serverCallId = await syncRef.current?.initiateServerCall(r.routeId, true, state.guard.sessionGeneration);
+                if (serverCallId && syncRef.current) {
+                  activeServerCallIdRef.current = serverCallId;
+                  outgoingCallMetaRef.current = { routeId: r.routeId, callId: serverCallId, relayOnly, video: true };
+                  const session = new SeyruWebRtcSession(
+                    syncRef.current.gateway,
+                    {
+                      sendSignal: (rid, sig) => syncRef.current!.sendCallSignal(rid, sig, state.guard.sessionGeneration),
+                      onStageChanged: (stage) => setCallQualityStage(stage),
+                      onRemoteEnded: () => {
+                        rtcRef.current = null;
+                        activeServerCallIdRef.current = null;
+                        outgoingCallMetaRef.current = null;
+                        dispatch({ type: 'CALL_UPDATED', call: null });
+                        dispatch({ type: 'NAVIGATE', route: { name: 'chat', routeId: r.routeId } });
+                      },
+                    },
+                    r.routeId,
+                    serverCallId,
+                    true,
+                  );
+                  rtcRef.current = session;
+                  setCallQualityStage(session.currentStage);
+                }
+                return call;
+              })
               .then((call) => {
                 dispatch({ type: 'CALL_UPDATED', call });
                 dispatch({

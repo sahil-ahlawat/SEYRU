@@ -51,7 +51,7 @@ export interface SeyruNativeModuleSpec {
   ): Promise<{ safetyCode: string; verified: boolean }>;
   prepareOutgoingSignalEnvelope(
     routeId: string,
-    kind: 'text' | 'receipt' | 'attachment' | 'profile',
+    kind: 'text' | 'receipt' | 'attachment' | 'profile' | 'call',
     bodyText: string,
     deliveryId: string,
     generation: number,
@@ -77,6 +77,7 @@ export interface SeyruNativeModuleSpec {
     message?: OpaqueMessageHandle;
     attachment?: string;
     profileUpdatedRouteId?: string;
+    callSignal?: string;
     receiptForDeliveryId?: string;
     peerWriteRouteId?: string;
     peerWriteCapability?: string;
@@ -350,7 +351,7 @@ export class SeyruSecurityBridge {
 
   async prepareOutgoingSignalEnvelope(
     routeId: string,
-    kind: 'text' | 'receipt' | 'attachment' | 'profile',
+    kind: 'text' | 'receipt' | 'attachment' | 'profile' | 'call',
     bodyText: string,
     deliveryId: string,
     generation: number,
@@ -394,6 +395,7 @@ export class SeyruSecurityBridge {
     message?: OpaqueMessageHandle;
     attachment?: string;
     profileUpdatedRouteId?: string;
+    callSignal?: string;
     receiptForDeliveryId?: string;
     peerWriteRouteId?: string;
     peerWriteCapability?: string;

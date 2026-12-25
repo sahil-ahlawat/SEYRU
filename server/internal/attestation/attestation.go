@@ -576,11 +576,25 @@ func hasStrongOrDeviceIntegrity(verdicts []string) bool {
 }
 
 func matchesAnyDigest(allowed []string, returned []string) bool {
+	// Normalize both hex (with/without colons) and base64/base64url SHA-256 digests to raw bytes hex
+	// because Play Console displays colon-separated hex while Play Integrity API returns base64url.
 	norm := func(s string) string {
-		s = strings.ToLower(strings.TrimSpace(s))
-		s = strings.ReplaceAll(s, ":", "")
-		s = strings.TrimRight(s, "=")
-		return s
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return ""
+		}
+		noColons := strings.ToLower(strings.ReplaceAll(s, ":", ""))
+		if b, err := hex.DecodeString(noColons); err == nil && len(b) > 0 {
+			return hex.EncodeToString(b)
+		}
+		trimmedPad := strings.TrimRight(s, "=")
+		if b, err := base64.RawURLEncoding.DecodeString(trimmedPad); err == nil && len(b) == sha256.Size {
+			return hex.EncodeToString(b)
+		}
+		if b, err := base64.RawStdEncoding.DecodeString(trimmedPad); err == nil && len(b) == sha256.Size {
+			return hex.EncodeToString(b)
+		}
+		return strings.TrimRight(noColons, "=")
 	}
 	for _, a := range allowed {
 		na := norm(a)

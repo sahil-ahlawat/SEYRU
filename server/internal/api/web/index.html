@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#071719">
 <meta name="referrer" content="no-referrer">
-<title>Seyru · Just between us</title>
+<title>Seyru · Private Messenger</title>
 <link rel="manifest" href="/app.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="icon" href="/mark.svg">
@@ -14,38 +14,172 @@
 <script defer src="/app.js"></script>
 </head>
 <body>
-<header><div class="brand"><img src="/mark.svg" alt="" width="36" height="36">Seyru <small>WEB</small></div>
-<button id="install" class="outline">Install app</button></header>
-<main>
-<section id="home">
-<div class="art" aria-hidden="true">
-<svg viewBox="0 0 300 204" fill="none">
-<defs>
-<linearGradient id="green" x2=".8" y2="1"><stop stop-color="#deffea"/><stop offset="1" stop-color="#6cdbac"/></linearGradient>
-<linearGradient id="teal" x2=".7" y2="1"><stop stop-color="#35988f"/><stop offset="1" stop-color="#11383d"/></linearGradient>
-</defs>
-<g stroke="#37615b" opacity=".62"><circle cx="150" cy="102" r="99" stroke-dasharray="2 7"/><circle cx="150" cy="102" r="78"/></g>
-<g transform="rotate(-12 115 87)"><path fill="url(#teal)" stroke="#56ad9d" d="M90 36h60a35 35 0 0 1 35 35v25a35 35 0 0 1-35 35h-48l-33 17 3-22a35 35 0 0 1-17-30V71a35 35 0 0 1 35-35Z"/><path stroke="#b6f1db" stroke-linecap="round" stroke-width="7" d="M83 69h63M83 86h29"/></g>
-<g transform="rotate(10 181 125)"><path fill="url(#green)" d="M151 75h61a35 35 0 0 1 35 35v22a35 35 0 0 1-16 30l4 22-34-17h-50a35 35 0 0 1-35-35v-22a35 35 0 0 1 35-35Z"/><rect x="162" y="114" width="39" height="30" rx="8" fill="#12453c"/><path d="M170 116v-7a11.5 11.5 0 0 1 23 0v7" stroke="#12453c" stroke-width="6"/><circle cx="181" cy="128" r="4" fill="#a6f2ce"/></g>
-<path fill="#d6ffe8" d="m223 29 3 10 10 3-10 3-3 10-3-10-10-3 10-3ZM68 152l2 7 7 2-7 2-2 7-2-7-7-2 7-2Z"/>
-</svg></div>
-<h1>Just between us.</h1>
-<p id="intro">Open one chat from your phone on this screen. Your phone stays in control.</p>
-<button id="start" class="primary">Link my phone →</button>
-<div id="scan" hidden>
-<canvas width="300" height="300" aria-label="Scan with your phone camera"></canvas>
-<p>Scan with your phone camera. Copy the link code and paste it in a verified Standard chat under <b>Link browser</b>.</p>
-</div>
-<div id="verify" hidden><h2>Compare on your phone</h2><strong id="code"></strong><p>Approve on your phone only when both codes match.</p></div>
-<button id="join" class="outline" hidden>Cancel linking</button>
-<p id="status" role="status"></p>
-<button id="privacy" class="muted">How privacy works</button>
-</section>
-<section id="room" hidden>
-<div class="bar"><div><b>Private chat</b><div id="state" role="status">Connecting…</div></div><button class="outline" id="leave">Unlink</button></div>
-<div id="messages" role="log" aria-label="Messages"></div>
-<small id="note">Review and send drafts on your phone.</small><form id="composer" hidden><input id="body" maxlength="1800" placeholder="Draft for phone" aria-label="Message" required autocomplete="off" spellcheck="false"><button class="primary" aria-label="Send draft to phone">↑</button></form>
-</section>
+<header>
+  <div class="brand">
+    <img src="/mark.svg" alt="" width="30" height="30">
+    <span>Seyru</span>
+    <small>STANDALONE</small>
+  </div>
+  <div class="header-actions">
+    <button id="install" class="outline sm" hidden>Install app</button>
+    <button id="btn-settings" class="outline sm" hidden>Profile</button>
+  </div>
+</header>
+
+<main id="welcome" class="center-screen">
+  <div class="hero">
+    <div class="mark-orb"><img src="/mark.svg" alt="" width="64" height="64"></div>
+    <h1>Just between us.</h1>
+    <p class="lead">Standalone end-to-end encrypted messaging, media, voice notes, and audio/video calls. No phone link, phone number, or email required.</p>
+    <button id="btn-create-id" class="primary">Start using Seyru</button>
+    <p class="tiny">Your cryptographic identity lives only in this browser. Install it to your home screen or desktop for instant app access.</p>
+  </div>
 </main>
-<dialog id="sheet"><h2 id="title"></h2><p id="detail"></p><button class="primary" id="ok">Done</button></dialog><noscript>JavaScript is required to use Seyru Web.</noscript>
-</body></html>
+
+<section id="app" class="app-shell" hidden>
+  <aside class="sidebar">
+    <div class="side-head">
+      <div>
+        <h2>Chats</h2>
+        <div id="conn-pill" class="pill">Offline</div>
+      </div>
+      <button id="btn-add-contact" class="primary sm">+ Add</button>
+    </div>
+    <div id="contact-list" class="contact-list" role="list"></div>
+    <div class="side-foot">
+      <div id="me-preview" class="me-row"></div>
+    </div>
+  </aside>
+
+  <section class="chat-pane">
+    <div id="chat-empty" class="empty-chat">
+      <h2>No conversation selected</h2>
+      <p>Select a contact or tap <b>+ Add</b> to pair using a one-time Seyru ID, QR code, or invite link.</p>
+    </div>
+
+    <div id="chat-active" class="chat-active" hidden>
+      <div class="chat-head">
+        <button id="btn-back-list" class="outline sm mobile-only">‹</button>
+        <div id="peer-avatar" class="avatar">?</div>
+        <div class="peer-meta">
+          <b id="peer-name">Contact</b>
+          <span id="peer-sub" class="tiny">End-to-end encrypted</span>
+        </div>
+        <div class="chat-actions">
+          <button id="btn-call-audio" class="outline sm" title="Voice call">Call</button>
+          <button id="btn-call-video" class="outline sm" title="Video call">Video</button>
+          <button id="btn-delete-chat" class="danger-ghost sm" title="Delete chat">Delete</button>
+        </div>
+      </div>
+
+      <div id="messages" class="messages" role="log" aria-label="Messages"></div>
+
+      <div id="attach-preview" class="attach-preview" hidden>
+        <span id="attach-label"></span>
+        <label class="tiny"><input id="attach-once" type="checkbox"> View once</label>
+        <button id="attach-cancel" class="outline sm">×</button>
+      </div>
+
+      <div class="composer">
+        <input id="file-input" type="file" hidden accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx">
+        <button id="btn-attach" class="outline icon-btn" title="Attach file or photo">+</button>
+        <button id="btn-mic" class="outline icon-btn" title="Record voice note">Mic</button>
+        <input id="msg-input" placeholder="Message…" maxlength="4000" autocomplete="off" spellcheck="false">
+        <button id="btn-send" class="primary send-btn">Send</button>
+      </div>
+    </div>
+  </section>
+</section>
+
+<dialog id="dlg-pair" class="sheet">
+  <div class="sheet-head">
+    <h2>Add a contact</h2>
+    <button class="outline sm" data-close="dlg-pair">Close</button>
+  </div>
+  <div id="pair-start" class="stack">
+    <p class="tiny">Works independently from any phone. Both sides verify a matching safety code before saving.</p>
+    <button id="btn-pair-create" class="primary">Create one-time Seyru ID & QR</button>
+    <div class="divider">or enter their ID / invite link</div>
+    <input id="pair-input" placeholder="SRY-XXXXX-XXXXX or SEYRU2.…" autocomplete="off" autocapitalize="characters">
+    <button id="btn-pair-redeem" class="outline">Connect with ID</button>
+    <p id="pair-status" class="status-msg"></p>
+  </div>
+  <div id="pair-waiting" class="stack" hidden>
+    <div class="code-box">
+      <span class="tiny">ONE-TIME SEYRU ID (5 MIN)</span>
+      <strong id="pair-short-code"></strong>
+      <button id="btn-copy-id" class="outline sm">Copy ID</button>
+    </div>
+    <canvas id="pair-qr" width="240" height="240" aria-label="Invite QR code"></canvas>
+    <button id="btn-copy-link" class="outline sm">Copy full invite link</button>
+    <p class="tiny" id="pair-timer">Waiting for contact to connect…</p>
+  </div>
+  <div id="pair-compare" class="stack" hidden>
+    <p class="tiny">Confirm this exact safety code matches on your contact's screen:</p>
+    <strong id="pair-safety" class="safety-code"></strong>
+    <input id="pair-alias" placeholder="Name for this contact" maxlength="48" autocomplete="off">
+    <button id="btn-pair-confirm" class="primary">Codes match — Add contact</button>
+  </div>
+  <button id="btn-pair-cancel" class="danger-ghost sm" hidden>Cancel pairing</button>
+</dialog>
+
+<dialog id="dlg-profile" class="sheet">
+  <div class="sheet-head">
+    <h2>Profile & Privacy</h2>
+    <button class="outline sm" data-close="dlg-profile">Close</button>
+  </div>
+  <div class="stack">
+    <div class="profile-row">
+      <div id="my-avatar-preview" class="avatar lg">Y</div>
+      <div class="stack compact">
+        <input id="profile-photo-input" type="file" accept="image/*" hidden>
+        <button id="btn-profile-photo" class="outline sm">Choose photo</button>
+        <button id="btn-profile-photo-clear" class="danger-ghost sm">Remove photo</button>
+      </div>
+    </div>
+    <input id="profile-name-input" placeholder="Your display name (optional)" maxlength="48" autocomplete="off">
+    <label class="toggle-row"><span>Share my name with contacts</span><input id="toggle-share-name" type="checkbox" checked></label>
+    <label class="toggle-row"><span>Share my photo with contacts</span><input id="toggle-share-photo" type="checkbox" checked></label>
+    <button id="btn-profile-save" class="primary">Save & sync profile</button>
+    <div class="divider">Privacy mode</div>
+    <select id="mode-select">
+      <option value="standard">Standard (recommended)</option>
+      <option value="high">High (relay-only calls)</option>
+      <option value="maximum">Maximum (live-only)</option>
+    </select>
+    <button id="btn-erase-all" class="danger-ghost">Erase local identity & all chats</button>
+    <p id="profile-status" class="status-msg"></p>
+  </div>
+</dialog>
+
+<dialog id="dlg-call" class="sheet call-sheet">
+  <div class="stack center">
+    <h2 id="call-peer">Call</h2>
+    <div id="call-state" class="pill">Connecting…</div>
+    <div class="video-grid">
+      <video id="remote-video" autoplay playsinline></video>
+      <video id="local-video" autoplay muted playsinline></video>
+    </div>
+    <div class="quality-row">
+      <label class="tiny" for="call-quality">Quality:</label>
+      <select id="call-quality">
+        <option value="auto">Auto (adapts both ends)</option>
+        <option value="low_audio">Audio saver (16 kbps)</option>
+        <option value="saver_video">Data saver (180p)</option>
+        <option value="balanced_video">Balanced (360p)</option>
+        <option value="hd_video">HD (720p)</option>
+      </select>
+    </div>
+    <div class="btn-row">
+      <button id="btn-call-accept" class="primary" hidden>Accept</button>
+      <button id="btn-call-mute" class="outline">Mute</button>
+      <button id="btn-call-cam" class="outline">Camera</button>
+      <button id="btn-call-end" class="danger-btn">End</button>
+    </div>
+  </div>
+</dialog>
+
+<div id="toast" class="toast" hidden></div>
+<noscript>JavaScript is required to run Seyru standalone web app.</noscript>
+</body>
+</html>

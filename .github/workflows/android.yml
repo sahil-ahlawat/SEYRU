@@ -66,13 +66,14 @@ jobs:
         run: |
           mkdir -p dist-android
           cp mobile/android/app/build/outputs/apk/debug/*.apk dist-android/
+          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk dist-android/seyru-tester.apk || true
           sha256sum dist-android/*.apk > dist-android/SHA256SUMS.txt
           cat dist-android/SHA256SUMS.txt
 
       - name: Upload Debug APK artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: seyru-android-debug-apk
+          name: seyru-tester-apk
           path: dist-android/
           if-no-files-found: error
 
@@ -87,7 +88,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: seyru-android-debug-apk
+          name: seyru-tester-apk
           path: dist-android
       - name: Verify standalone launch and resume without pre-granted permissions
         env:
@@ -113,7 +114,7 @@ jobs:
           trap 'adb emu kill >/dev/null 2>&1 || true' EXIT
           timeout 240 bash -c 'until adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; do kill -0 "$EMULATOR_PID" || exit 1; sleep 3; done' || { tail -30 /tmp/avd.log; exit 1; }
           adb shell input keyevent 82
-          adb install dist-android/*.apk
+          adb install dist-android/seyru-tester.apk
           adb logcat -c
           pkg=app.seyru.mobile.dev
           check_ui() {

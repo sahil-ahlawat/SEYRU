@@ -40,6 +40,9 @@ interface ChatScreenProps {
   onRetryMessage: (messageHandle: string) => void;
   coordinator: SeyruSyncCoordinator | null;
   onOpenViewOnceMedia: (messageHandle: string) => void;
+  onStartVoiceNote?: () => void;
+  onStopVoiceNote?: () => void;
+  isRecordingVoice?: boolean;
   onStartVoiceCall: () => void;
   onStartVideoCall: () => void;
   onOpenContactDetails: () => void;
@@ -82,6 +85,9 @@ export function ChatScreen({
   onRetryMessage,
   coordinator,
   onOpenViewOnceMedia,
+  onStartVoiceNote,
+  onStopVoiceNote,
+  isRecordingVoice = false,
   onStartVoiceCall,
   onStartVideoCall,
   onOpenContactDetails,
@@ -249,6 +255,18 @@ export function ChatScreen({
             onPress={() => setPick(n => n + 1)}
             style={styles.iconBtn}
           />
+          {onStartVoiceNote && onStopVoiceNote ? (
+            <Button
+              testID="chat-voice-btn"
+              compact
+              variant={isRecordingVoice ? 'danger' : 'secondary'}
+              accessibilityLabel={isRecordingVoice ? 'Stop and send voice note' : 'Record voice note'}
+              title={isRecordingVoice ? 'Stop' : 'Mic'}
+              disabled={contact.blocked || contact.identityChanged}
+              onPress={isRecordingVoice ? onStopVoiceNote : onStartVoiceNote}
+              style={styles.micBtn}
+            />
+          ) : null}
           <TextInput
             testID="chat-composer-input"
             value={draft}
@@ -396,6 +414,10 @@ const styles = StyleSheet.create({
   iconBtn: {
     width: tokens.touchMin,
     paddingHorizontal: 0,
+  },
+  micBtn: {
+    minWidth: 52,
+    paddingHorizontal: 8,
   },
   composerInput: {
     flex: 1,

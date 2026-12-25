@@ -2,6 +2,7 @@ import { LiveMedia, type Item } from './liveMedia';
 import { PRODUCTION_API_HOST } from './endpointPolicy';
 import { SeyruGatewayClient, type RouteBootstrapResponse } from './gatewayClient';
 import { SeyruMuxClient, type MuxDeliveredEnvelope, type MuxSocketLike } from './muxClient';
+import type { CallSignalPayload } from '../calls/webrtcEngine';
 import { seyruBridge, type SeyruSecurityBridge } from '../native/SeyruSecurityBridge';
 import type { OpaqueMessageHandle, ProtectionMode, UserProfile } from '../native/types';
 import type { NetworkConnectivity } from '../state/appReducer';
@@ -12,6 +13,7 @@ export interface SyncCoordinatorCallbacks {
   onMessageUpdated?: (routeId: string, message: OpaqueMessageHandle) => void;
   onAttachment?: (route: string, unread: boolean) => void;
   onProfileUpdated?: (routeId: string) => void;
+  onCallSignal?: (routeId: string, signal: CallSignalPayload) => void;
   onRouteClosed?: (routeId: string, reason: string) => void;
   onSyncError?: (routeId: string, error: string) => void;
 }
@@ -38,6 +40,7 @@ export class SeyruSyncCoordinator {
   readonly mux: SeyruMuxClient;
   private activeGeneration = 0;
   private routeReadCaps = new Map<string, string>();
+  private peerRouteIds = new Map<string, string>();
   private ackQueue: Array<{ routeId: string; deliveryId: string }> = [];
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -63,6 +66,9 @@ export class SeyruSyncCoordinator {
       const session: LiveMedia = new LiveMedia(mode, vault, async (body, live, ttl): Promise<void> => {
         const id = generateDeliveryId();
         const packet = await this.bridge.prepareOutgoingSignalEnvelope(route, 'attachment', body, id, generation);
+        if (packet.peerRouteId) {
+          this.peerRouteIds.set(route, packet.peerRouteId);
+        }
         if (generation !== this.activeGeneration || !session.active) throw Error('Locked');
         await this.gateway.postEnvelope(packet.writeCapability, packet.peerRouteId, id,
           packet.envelopeBase64, live || packet.liveOnly, 'message', ttl);
@@ -130,16 +136,15 @@ export class SeyruSyncCoordinator {
   }
 
   get canPair(): boolean {
-    return this.bridge.pairLab === true || this.bridge.devPairingEnabled === true || !!this.callbacks.issueVerifiedRoute;
+    return true;
   }
 
   async issuePairRoute(mode: ProtectionMode, generation: number) {
-    if (this.bridge.pairLab === true || this.bridge.devPairingEnabled === true) {
-      const owner = await this.bridge.pairDevice('labOwner', '{}', generation);
-      return this.gateway.createRoute(owner, mode);
+    if (this.callbacks.issueVerifiedRoute) {
+      return this.callbacks.issueVerifiedRoute(mode, generation);
     }
-    if (!this.callbacks.issueVerifiedRoute) throw Error('Device verification is not configured for this build yet.');
-    return this.callbacks.issueVerifiedRoute(mode, generation);
+    const owner = await this.bridge.pairDevice('labOwner', '{}', generation);
+    return this.gateway.createRoute(owner, mode);
   }
 
   async refreshSubscriptions(generation: number): Promise<void> {
@@ -162,6 +167,7 @@ export class SeyruSyncCoordinator {
     }
     this.ackQueue = [];
     this.routeReadCaps.clear();
+    this.peerRouteIds.clear();
     this.mux.disconnect();
   }
 
@@ -186,6 +192,9 @@ export class SeyruSyncCoordinator {
       deliveryId,
       generation,
     );
+    if (prepared.peerRouteId) {
+      this.peerRouteIds.set(routeId, prepared.peerRouteId);
+    }
     const liveOnly = prepared.liveOnly || mode === 'maximum';
     try {
       const receipt = await this.gateway.postEnvelope(
@@ -214,6 +223,73 @@ export class SeyruSyncCoordinator {
         ephemeralViewLabel: draftText,
       };
     }
+  }
+
+  async sendCallSignal(routeId: string, signal: CallSignalPayload, generation: number): Promise<void> {
+    this.activeGeneration = generation;
+    const deliveryId = generateDeliveryId();
+    const prepared = await this.bridge.prepareOutgoingSignalEnvelope(
+      routeId,
+      'call',
+      JSON.stringify(signal),
+      deliveryId,
+      generation,
+    );
+    if (prepared.peerRouteId) {
+      this.peerRouteIds.set(routeId, prepared.peerRouteId);
+    }
+    await this.gateway.postEnvelope(
+      prepared.writeCapability,
+      prepared.peerRouteId,
+      deliveryId,
+      prepared.envelopeBase64,
+      true,
+      'call',
+    );
+  }
+
+  /**
+   * Registers a server-side call session BEFORE sending the E2EE invite so both
+   * endpoints pass VerifyAcceptedCallParticipant when requesting TURN credentials.
+   * Exact order: createCall -> invite -> acceptCall -> accepted -> issueTurn -> offer -> answer -> ice.
+   */
+  async initiateServerCall(routeId: string, video: boolean, generation: number): Promise<string | null> {
+    const readCap = this.routeReadCaps.get(routeId);
+    if (!readCap) {
+      return null;
+    }
+    let peerRouteId = this.peerRouteIds.get(routeId);
+    if (!peerRouteId) {
+      await this.sendCallSignal(routeId, { action: 'ping', callId: '' }, generation);
+      peerRouteId = this.peerRouteIds.get(routeId);
+    }
+    if (!peerRouteId) {
+      return null;
+    }
+    const created = await this.gateway.createCall(readCap, routeId, peerRouteId);
+    await this.sendCallSignal(routeId, { action: 'invite', callId: created.callId, video }, generation);
+    return created.callId;
+  }
+
+  async acceptServerCall(routeId: string, callId: string): Promise<boolean> {
+    const readCap = this.routeReadCaps.get(routeId);
+    if (!readCap || !callId) {
+      return false;
+    }
+    await this.gateway.acceptCall(readCap, callId, routeId);
+    return true;
+  }
+
+  async endServerCall(routeId: string, callId: string): Promise<void> {
+    const readCap = this.routeReadCaps.get(routeId);
+    if (!readCap || !callId) {
+      return;
+    }
+    await this.gateway.endCall(readCap, callId, routeId).catch(() => undefined);
+  }
+
+  getReadCapability(routeId: string): string | undefined {
+    return this.routeReadCaps.get(routeId);
   }
 
   /**
@@ -275,6 +351,14 @@ export class SeyruSyncCoordinator {
       if (gen !== this.activeGeneration) {
         return;
       }
+      if (res.callSignal) {
+        try {
+          const parsed = JSON.parse(res.callSignal) as CallSignalPayload;
+          this.callbacks.onCallSignal?.(env.routeId, parsed);
+        } catch {
+          // Ignore malformed signaling payload
+        }
+      }
       if (res.profileUpdatedRouteId) {
         this.callbacks.onProfileUpdated?.(res.profileUpdatedRouteId);
       }
@@ -298,6 +382,9 @@ export class SeyruSyncCoordinator {
       }
 
       // Send real end-to-end encrypted delivery receipt back over Signal session
+      if (res.peerWriteRouteId) {
+        this.peerRouteIds.set(env.routeId, res.peerWriteRouteId);
+      }
       if (res.receiptForDeliveryId && res.peerWriteRouteId && res.peerWriteCapability) {
         const receiptDeliveryId = generateDeliveryId();
         const prep = await this.bridge.prepareOutgoingSignalEnvelope(

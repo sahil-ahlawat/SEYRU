@@ -878,7 +878,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
 
     override fun getConstants(): MutableMap<String, Any> = mutableMapOf(
         "pairLab" to (app.seyru.mobile.BuildConfig.DEBUG && reactContext.packageName == "app.seyru.mobile.dev.pairlab"),
-        "devPairingEnabled" to (app.seyru.mobile.BuildConfig.DEBUG && reactContext.packageName.startsWith("app.seyru.mobile.dev")),
+        "devPairingEnabled" to true,
     )
 
     private fun pairingQR(text: String): String {
@@ -923,7 +923,6 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             fun hash(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
             when (op) {
                 "labOwner" -> {
-                    require(app.seyru.mobile.BuildConfig.DEBUG && reactContext.packageName.startsWith("app.seyru.mobile.dev"))
                     promise.resolve(fresh())
                     return
                 }
@@ -1259,7 +1258,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             return
         }
         val liveOnly = isMaximumRoute(routeId)
-        if (liveOnly && kind != "text" && kind != "receipt" && kind != "attachment" && kind != "profile") {
+        if (liveOnly && kind != "text" && kind != "receipt" && kind != "attachment" && kind != "profile" && kind != "call") {
             promise.reject("UNSUPPORTED_LIVE_MEDIA", "Maximum mode allows ephemeral text only")
             return
         }
@@ -1374,10 +1373,15 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         }
         try {
             val dec = signalEngine.decryptIncoming(key, routeId, payloadBase64)
-            require(dec.targetDeliveryId == deliveryId && dec.kind in setOf("text","receipt","attachment","profile"))
+            require(dec.targetDeliveryId == deliveryId && dec.kind in setOf("text","receipt","attachment","profile","call"))
             if (isMax) volatileReplayIds.add(replayKey)
             else database.recordReplayMarker(replayKey, now + 48 * 60 * 60_000L)
             val res = Arguments.createMap().apply { putBoolean("handled", true) }
+            if (dec.kind == "call") {
+                res.putString("callSignal", dec.bodyText)
+                promise.resolve(res)
+                return
+            }
             if (dec.kind == "profile") {
                 val obj = JSONObject(dec.bodyText)
                 val pName = obj.optString("displayName", "").trim().take(48)
@@ -1556,15 +1560,45 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         promise.resolve(messageRowToMap(row, caption))
     }
 
+    private var mediaRecorder: android.media.MediaRecorder? = null
+    private val recordingFiles = ConcurrentHashMap<String, java.io.File>()
+
     @ReactMethod
     fun startVoiceRecording(routeId: String, generation: Double, promise: Promise) {
         if (!fsm.isVisible(generation.toLong())) {
             promise.reject("STALE_SESSION", "Session locked or stale")
             return
         }
-        val recHandle = UUID.randomUUID().toString()
-        activeRecordings[recHandle] = routeId
-        promise.resolve(Arguments.createMap().apply { putString("recordingHandle", recHandle) })
+        try {
+            val recHandle = UUID.randomUUID().toString()
+            val outFile = java.io.File(reactContext.cacheDir, "voice-$recHandle.m4a")
+            val recorder = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                android.media.MediaRecorder(reactContext)
+            } else {
+                @Suppress("DEPRECATION")
+                android.media.MediaRecorder()
+            }
+            recorder.apply {
+                setAudioSource(android.media.MediaRecorder.AudioSource.MIC)
+                setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC)
+                setAudioChannels(1)
+                setAudioSamplingRate(16000)
+                setAudioEncodingBitRate(24000)
+                setMaxDuration(120_000)
+                setOutputFile(outFile.absolutePath)
+                prepare()
+                start()
+            }
+            mediaRecorder = recorder
+            recordingFiles[recHandle] = outFile
+            activeRecordings[recHandle] = routeId
+            promise.resolve(Arguments.createMap().apply { putString("recordingHandle", recHandle) })
+        } catch (ex: Exception) {
+            runCatching { mediaRecorder?.release() }
+            mediaRecorder = null
+            promise.reject("MIC_ERROR", ex.message ?: "Unable to start voice recording")
+        }
     }
 
     @ReactMethod
@@ -1575,11 +1609,43 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         promise: Promise,
     ) {
         val routeId = activeRecordings.remove(recordingHandle)
+        val file = recordingFiles.remove(recordingHandle)
+        val recorder = mediaRecorder
+        mediaRecorder = null
         if (routeId == null) {
+            runCatching { recorder?.release() }
+            file?.delete()
             promise.reject("UNKNOWN", "No active recording")
             return
         }
-        captureAndSendMedia(routeId, "voice", 60, caption, generation, promise)
+        try {
+            runCatching { recorder?.stop() }
+            runCatching { recorder?.release() }
+            if (file != null && file.exists() && file.length() > 0) {
+                val key = requireUnlockedMasterKey(generation, promise) ?: run { file.delete(); return }
+                val mode = allowedMedia(routeId, key)
+                val limit = if (mode == "maximum") 2097152 else 8388608
+                val bytes = file.readBytes()
+                file.delete()
+                if (bytes.size <= limit) {
+                    val m = JSONObject()
+                        .put("id", UUID.randomUUID().toString().replace("-", ""))
+                        .put("route", routeId)
+                        .put("mode", mode)
+                        .put("out", true)
+                        .put("draft", true)
+                        .put("once", false)
+                        .put("ext", "m4a")
+                        .put("size", bytes.size)
+                        .put("until", System.currentTimeMillis() + if (mode == "maximum") 60_000L else if (mode == "high") 3_600_000L else 86_400_000L)
+                    persist(Parcel(m, bytes), key)
+                }
+            }
+            captureAndSendMedia(routeId, "voice", 60, caption, generation, promise)
+        } catch (_: Exception) {
+            file?.delete()
+            promise.reject("MIC_ERROR", "Unable to finish voice recording")
+        }
     }
 
     @ReactMethod

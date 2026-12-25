@@ -13,15 +13,38 @@ type Props = {
 };
 
 const android = Platform.OS === 'android';
-const guidance = android
-  ? 'Open phone Settings and search for Fingerprints. Add a fingerprint, then return here. Face unlock alone may not qualify.'
-  : 'Open Settings and set up Face ID or Touch ID under Passcode, then return here.';
+
+function getLockStatus(caps: DeviceCapabilities): {label: string; ready: boolean; guidance: string} {
+  const display = caps.biometricDisplayName;
+  if (caps.biometricEnrolled) {
+    return {
+      label: display && display !== 'None set' ? `${display} ready` : 'Ready',
+      ready: true,
+      guidance: 'Your device will automatically choose the system authentication method you enabled.',
+    };
+  }
+  if (caps.deviceLockEnrolled) {
+    return {
+      label: display && display !== 'None set' ? `${display} ready` : 'Screen lock ready',
+      ready: true,
+      guidance: 'Using your device screen lock. You can add a biometric anytime in system security settings.',
+    };
+  }
+  return {
+    label: 'Optional',
+    ready: false,
+    guidance: android
+      ? 'No biometric or screen lock is enabled yet. Seyru will use your system lock automatically as soon as you set one up in Security settings.'
+      : 'No biometric or passcode is enabled yet. Seyru will use your system lock automatically as soon as you set one up in Settings.',
+  };
+}
 
 export function DeviceAccess({capabilities: caps, onRefresh, busy = false}: Props) {
   const [pending, setPending] = useState(false);
   const running = useRef(false);
   const [checked, setChecked] = useState(false);
   const disabled = busy || pending;
+  const lockStatus = getLockStatus(caps);
   const rows: Array<[Permission, string, boolean, string]> = [
     ['camera', 'Camera', caps.cameraPermissionGranted, 'Optional for scanning contact QR codes and video calls.'],
     ['microphone', 'Microphone', caps.micPermissionGranted, 'Optional for calls and voice messages.'],
@@ -30,13 +53,15 @@ export function DeviceAccess({capabilities: caps, onRefresh, busy = false}: Prop
 
   async function enroll(securityOnly: boolean) {
     if (!android) {
-      Alert.alert('Set up biometrics', guidance);
+      void Linking.openSettings().catch(() =>
+        Alert.alert('Open Settings', lockStatus.guidance),
+      );
       return;
     }
     try {
       await NativeModules.SeyruDeviceSettings.openEnrollment(securityOnly);
     } catch {
-      Alert.alert('Open phone settings', guidance);
+      Alert.alert('Open phone settings', lockStatus.guidance);
     }
   }
 
@@ -72,34 +97,64 @@ export function DeviceAccess({capabilities: caps, onRefresh, busy = false}: Prop
   return (
     <View style={styles.panel}>
       <View style={styles.row}>
-        <Text style={styles.title}>Biometric unlock</Text>
-        <Text style={caps.biometricEnrolled ? styles.ok : styles.warning}>
-          {caps.biometricEnrolled ? 'Ready' : 'Required'}
+        <Text style={styles.title}>Device lock</Text>
+        <Text style={lockStatus.ready ? styles.ok : styles.muted}>
+          {lockStatus.label}
         </Text>
       </View>
-      {!caps.biometricEnrolled && <>
-        <Text style={styles.note}>{caps.biometricAvailable ? guidance :
-          'Strong biometrics are unavailable. Check your phone’s security settings and try again.'}</Text>
-        <Button testID="enroll-biometrics" variant="primary" disabled={disabled}
-          title={android ? 'Set up fingerprint' : 'Set up biometrics'} onPress={() => void enroll(false)}/>
-        {android && <Button testID="security-settings" variant="secondary" disabled={disabled}
-          title="Open security settings" onPress={() => void enroll(true)}/>}
-        <Button compact variant="ghost" title="Check again" disabled={disabled} onPress={() => {
-          void onRefresh().then(() => setChecked(true)).catch(() => Alert.alert('Check failed', guidance));
-        }}/>
-        {checked && <Text accessibilityLiveRegion="polite" style={styles.warning}>No supported biometric detected yet. Finish enrollment in phone settings.</Text>}
-      </>}
+      {!lockStatus.ready && (
+        <>
+          <Text style={styles.note}>{lockStatus.guidance}</Text>
+          <Button
+            testID="enroll-biometrics"
+            variant="secondary"
+            disabled={disabled}
+            title="Set up screen lock or biometric"
+            onPress={() => void enroll(false)}
+          />
+          {android && (
+            <Button
+              testID="security-settings"
+              variant="ghost"
+              disabled={disabled}
+              title="Open security settings"
+              onPress={() => void enroll(true)}
+            />
+          )}
+          <Button
+            compact
+            variant="ghost"
+            title="Check again"
+            disabled={disabled}
+            onPress={() => {
+              void onRefresh()
+                .then(() => setChecked(true))
+                .catch(() => Alert.alert('Check failed', lockStatus.guidance));
+            }}
+          />
+          {checked && (
+            <Text accessibilityLiveRegion="polite" style={styles.note}>
+              No device lock detected yet. You can continue now and enable one anytime in system settings.
+            </Text>
+          )}
+        </>
+      )}
       {rows.map(([kind, label, granted, help]) => (
         <View key={kind} style={[styles.row, styles.divider]}>
           <View style={styles.copy}>
             <Text style={styles.title}>{label}</Text>
             <Text style={styles.note}>{help}</Text>
           </View>
-          <Switch accessibilityLabel={label} testID={'permission-' + kind}
+          <Switch
+            accessibilityLabel={label}
+            testID={'permission-' + kind}
             accessibilityHint={granted ? 'Opens app settings to turn off access' : 'Request access'}
-            disabled={disabled} value={granted} onValueChange={enable => void manage(kind,enable)}
-            trackColor={{false:tokens.colors.raised,true:tokens.colors.mintBorder}}
-            thumbColor={granted ? tokens.colors.mint : tokens.colors.muted}/>
+            disabled={disabled}
+            value={granted}
+            onValueChange={enable => void manage(kind, enable)}
+            trackColor={{false: tokens.colors.raised, true: tokens.colors.mintBorder}}
+            thumbColor={granted ? tokens.colors.mint : tokens.colors.muted}
+          />
         </View>
       ))}
       <Text style={styles.note}>Switch off a permission in your phone settings. Seyru checks again when you return.</Text>
@@ -109,9 +164,12 @@ export function DeviceAccess({capabilities: caps, onRefresh, busy = false}: Prop
 
 const c = tokens.colors;
 const styles = StyleSheet.create({
-  panel:{backgroundColor:c.surface,borderRadius:tokens.radius.panel,padding:16,gap:12},
-  row:{flexDirection:'row',alignItems:'center',justifyContent:'space-between',gap:12},
-  divider:{borderTopWidth:StyleSheet.hairlineWidth,borderColor:c.raised,paddingTop:12},
-  copy:{flex:1,gap:3}, title:{color:c.text,fontWeight:'600',fontSize:16,flexShrink:1},
-  note:{color:c.muted,fontSize:14,lineHeight:20},ok:{color:c.mint},warning:{color:c.warning},
+  panel: {backgroundColor: c.surface, borderRadius: tokens.radius.panel, padding: 16, gap: 12},
+  row: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12},
+  divider: {borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.raised, paddingTop: 12},
+  copy: {flex: 1, gap: 3},
+  title: {color: c.text, fontWeight: '600', fontSize: 16, flexShrink: 1},
+  note: {color: c.muted, fontSize: 14, lineHeight: 20},
+  ok: {color: c.mint},
+  muted: {color: c.muted},
 });

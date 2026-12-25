@@ -76,6 +76,8 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
     private var offset = 0
     private var selected: Pair<String, android.net.Uri>? = null
     private var chooser: Pair<String, Promise>? = null
+    private var qrPickerPromise: Promise? = null
+    @Volatile private var pendingQrTicket: Pair<String, Long>? = null
     private var preview: android.app.Dialog? = null
     private val part = 16384
     private fun clearLive() {
@@ -197,6 +199,23 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
     init {
         reactContext.addActivityEventListener(object : BaseActivityEventListener() {
             override fun onActivityResult(activity: android.app.Activity, requestCode: Int, resultCode: Int, data: android.content.Intent?) {
+                if (requestCode == 6733) {
+                    val promise = qrPickerPromise
+                    qrPickerPromise = null
+                    val uri = data?.data
+                    if (resultCode != android.app.Activity.RESULT_OK || uri == null) {
+                        promise?.resolve("")
+                        return
+                    }
+                    Thread {
+                        val decoded = SeyruCameraGuard.decodeQrFromUri(reactContext, uri) ?: ""
+                        if (decoded.isNotEmpty()) {
+                            pendingQrTicket = decoded to (System.currentTimeMillis() + 120_000L)
+                        }
+                        promise?.resolve(decoded)
+                    }.start()
+                    return
+                }
                 if (requestCode != 6732) return
                 val request = chooser ?: return
                 chooser = null
@@ -543,6 +562,9 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             putBoolean("biometricAvailable", bio.available)
             putBoolean("biometricEnrolled", bio.enrolled)
             putBoolean("biometricStrong", bio.strong)
+            putBoolean("deviceLockEnrolled", bio.deviceLockEnrolled)
+            putString("biometricKind", bio.kind)
+            putString("biometricDisplayName", bio.displayName)
             putBoolean("frontCameraAvailable", hasFrontCam)
             putBoolean("cameraPermissionGranted", hasCamPerm)
             putBoolean("micPermissionGranted", hasMicPerm)
@@ -632,7 +654,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             keystore.authenticateAndUnwrapMasterKey(
                 activity = activity,
                 title = "Unlock Seyru",
-                subtitle = "Confirm biometric to access conversations",
+                subtitle = "Confirm your device lock to access conversations",
                 onSuccess = { key ->
                     if (!fsm.onBiometricSuccess(gen, nowForSettingsOnly = forSettingsOnly)) {
                         key.fill(0)
@@ -724,6 +746,25 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         return Base64.getEncoder().encodeToString(stream.toByteArray())
     }
 
+    private fun launchQrGalleryPicker(promise: Promise) {
+        val activity = currentActivity
+        if (activity == null || activity.isFinishing || activity.isDestroyed) {
+            promise.resolve("")
+            return
+        }
+        qrPickerPromise?.resolve("")
+        qrPickerPromise = promise
+        val intent = android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+            .setType("image/*")
+        try {
+            activity.startActivityForResult(intent, 6733)
+        } catch (_: Exception) {
+            qrPickerPromise = null
+            promise.reject("PICKER_UNAVAILABLE", "Could not open your photo gallery.")
+        }
+    }
+
     @ReactMethod
     fun pairDevice(op: String, payload: String, generation: Double, promise: Promise) {
         val master = requireUnlockedMasterKey(generation, promise) ?: return
@@ -740,11 +781,66 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
                     return
                 }
                 "qr" -> { promise.resolve(pairingQR(p.getString("text"))); return }
+                "newId" -> {
+                    val alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+                    val rng = SecureRandom()
+                    val chars = CharArray(10) { alphabet[rng.nextInt(alphabet.length)] }
+                    promise.resolve("SRY-${String(chars, 0, 5)}-${String(chars, 5, 5)}")
+                    return
+                }
+                "deriveId" -> {
+                    val rawInput = p.getString("code").uppercase().replace(Regex("[^0-9A-Z]"), "")
+                    val core = if (rawInput.startsWith("SRY") && rawInput.length == 13) rawInput.substring(3) else rawInput
+                    require(core.length == 10 && core.all { it in "0123456789ABCDEFGHJKMNPQRSTVWXYZ" })
+                    val formatted = "SRY-${core.substring(0, 5)}-${core.substring(5, 10)}"
+                    fun shaBytes(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8))
+                    val derivedKey = encoder.encodeToString(shaBytes("seyru-bundle-key-v1|$core"))
+                    val derivedSecret = encoder.encodeToString(shaBytes("seyru-secret-v1|$core"))
+                    val secretDigest = hash(derivedSecret)
+                    val codeDigest = hash("seyru-code-v1|$core")
+                    promise.resolve(
+                        JSONObject()
+                            .put("code", formatted)
+                            .put("key", derivedKey)
+                            .put("secret", derivedSecret)
+                            .put("digest", secretDigest)
+                            .put("codeDigest", codeDigest)
+                            .toString(),
+                    )
+                    return
+                }
+                "pickQr" -> {
+                    handler.post {
+                        if (!fsm.isVisible(generation.toLong())) { promise.reject("STALE_SESSION", "Unlock again"); return@post }
+                        launchQrGalleryPicker(promise)
+                    }
+                    return
+                }
+                "claimQr" -> {
+                    val saved = pendingQrTicket
+                    pendingQrTicket = null
+                    if (saved != null && saved.second > System.currentTimeMillis()) {
+                        promise.resolve(saved.first)
+                    } else {
+                        promise.resolve("")
+                    }
+                    return
+                }
                 "scan" -> {
-                    val owner = currentActivity as? LifecycleOwner ?: error("no activity")
+                    val activity = currentActivity
+                    val owner = activity as? LifecycleOwner ?: error("no activity")
                     handler.post {
                         if (!fsm.isVisible(generation.toLong())) { promise.reject("STALE_SESSION","Unlock again"); return@post }
-                        cameraGuard.scan(owner, generation.toLong(), true) { promise.resolve(it) }
+                        cameraGuard.scan(
+                            owner = owner,
+                            generation = generation.toLong(),
+                            rear = true,
+                            hostActivity = activity,
+                            onPickGallery = {
+                                cameraGuard.endScan("", invokeCallback = false)
+                                launchQrGalleryPicker(promise)
+                            },
+                        ) { promise.resolve(it) }
                     }
                     return
                 }

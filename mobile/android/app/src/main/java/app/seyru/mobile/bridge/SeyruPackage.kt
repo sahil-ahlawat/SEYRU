@@ -39,11 +39,10 @@ class SeyruDeviceSettings(context: ReactApplicationContext) : ReactContextBaseJa
             if (!securityOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 choices.add(Intent(Settings.ACTION_BIOMETRIC_ENROLL).putExtra(
                     Settings.EXTRA_BIOMETRIC_AUTHENTICATORS_ALLOWED,
-                    BiometricManager.Authenticators.BIOMETRIC_STRONG
+                    BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                        BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                        BiometricManager.Authenticators.DEVICE_CREDENTIAL
                 ))
-            }
-            if (!securityOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                choices.add(Intent(Settings.ACTION_FINGERPRINT_ENROLL))
             }
             choices.add(Intent(Settings.ACTION_SECURITY_SETTINGS))
             choices.add(Intent(Settings.ACTION_SETTINGS))
@@ -60,7 +59,7 @@ class SeyruDeviceSettings(context: ReactApplicationContext) : ReactContextBaseJa
                     // Vendor does not support this enrollment request.
                 }
             }
-            promise.reject("SETTINGS_UNAVAILABLE", "Open phone Settings and search for Fingerprints.")
+            promise.reject("SETTINGS_UNAVAILABLE", "Open phone Settings and go to Security to configure a screen lock or biometric.")
         }
     }
 }

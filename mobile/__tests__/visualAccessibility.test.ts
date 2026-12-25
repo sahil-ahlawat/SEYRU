@@ -128,7 +128,129 @@ describe('Visual & accessibility invariants across all screens (T11, P01-P10)', 
     });
     const text = JSON.stringify(tree?.toJSON());
     expect(text).toContain('Chats hidden');
-    expect(text).toContain('Unlock with biometrics');
+    expect(text).toContain('Unlock');
+  });
+
+  test('Onboarding lets user continue even when no biometrics or screen lock are enrolled', () => {
+    let tree!: renderer.ReactTestRenderer;
+    renderer.act(() => {
+      tree = renderer.create(React.createElement(App));
+    });
+    const props = () => tree.root.findByType(OnboardingScreen).props as React.ComponentProps<typeof OnboardingScreen>;
+    const complete = jest.fn();
+    renderer.act(() => {
+      tree.update(React.createElement(OnboardingScreen, {
+        ...props(),
+        step: 'mode_select',
+        onCompleteSetup: complete,
+        capabilities: {
+          ...props().capabilities,
+          biometricAvailable: false,
+          biometricEnrolled: false,
+          biometricStrong: false,
+          deviceLockEnrolled: false,
+          biometricKind: 'none',
+          biometricDisplayName: 'None set',
+        },
+      }));
+    });
+    renderer.act(() => {
+      tree.root.findByProps({ testID: 'onboarding-mode-continue' }).props.onPress();
+    });
+    expect(complete).toHaveBeenCalledTimes(1);
+    renderer.act(() => { tree.unmount(); });
+  });
+
+  test('PairingScreen renders Show QR, Scan QR, and Choose QR from gallery actions', () => {
+    let tree!: renderer.ReactTestRenderer;
+    renderer.act(() => {
+      tree = renderer.create(
+        React.createElement(PairingScreen, {
+          generation: 1,
+          mode: 'standard',
+          coordinator: {
+            canPair: true,
+            qrPickerReturn: null,
+          } as unknown as React.ComponentProps<typeof PairingScreen>['coordinator'],
+          onBack: jest.fn(),
+          onDone: jest.fn().mockResolvedValue(undefined),
+          onLockNow: jest.fn(),
+        }),
+      );
+    });
+    const json = JSON.stringify(tree.toJSON());
+    expect(json).toContain('Show my QR code');
+    expect(json).toContain('Share my Seyru ID');
+    expect(json).toContain('Scan a QR code');
+    expect(json).toContain('Choose QR from gallery');
+    expect(json).toContain('Add by Seyru ID');
+    renderer.act(() => { tree.unmount(); });
+
+    let callTree!: renderer.ReactTestRenderer;
+    renderer.act(() => {
+      callTree = renderer.create(
+        React.createElement(CallScreen, {
+          alias: 'Mira',
+          mode: 'high',
+          qualityStage: 'low_audio',
+          call: {
+            callHandle: 'c1',
+            routeId: 'r1',
+            isVideo: true,
+            relayOnly: true,
+            state: 'active',
+            muted: false,
+            cameraEnabled: true,
+            speakerEnabled: false,
+            audioRouteLabel: 'Earpiece',
+            durationSeconds: 42,
+            heldCountdownSeconds: 15,
+          },
+          onAccept: jest.fn(),
+          onDecline: jest.fn(),
+          onToggleMute: jest.fn(),
+          onToggleVideo: jest.fn(),
+          onToggleSpeaker: jest.fn(),
+          onFlipCamera: jest.fn(),
+          onEndCall: jest.fn(),
+        }),
+      );
+    });
+    const callJson = JSON.stringify(callTree.toJSON());
+    expect(callJson).toContain('Audio saver');
+    expect(callJson).toContain('Call quality');
+    renderer.act(() => { callTree.unmount(); });
+
+    let inboxTree!: renderer.ReactTestRenderer;
+    renderer.act(() => {
+      inboxTree = renderer.create(
+        React.createElement(InboxScreen, {
+          mode: 'standard',
+          network: 'online',
+          contacts: [{
+            routeId: 'r-1',
+            localAlias: 'Mira',
+            verified: true,
+            identityChanged: false,
+            blocked: false,
+            unreadCount: 1,
+            unreadKind: 'text',
+            strictestMode: 'standard',
+          }],
+          error: null,
+          onOpenChat: jest.fn(),
+          onDeleteConversation: jest.fn(),
+          onAddByQr: jest.fn(),
+          onOpenSettings: jest.fn(),
+          onLockNow: jest.fn(),
+          onDismissError: jest.fn(),
+        }),
+      );
+    });
+    expect(inboxTree.root.findByProps({ testID: 'inbox-swipe-row-r-1' })).toBeTruthy();
+    expect(inboxTree.root.findByProps({ testID: 'inbox-delete-btn-r-1' })).toBeTruthy();
+    expect(inboxTree.root.findByProps({ testID: 'inbox-add-qr-btn' }).props.title).toBe('+ Add contact');
+    renderer.act(() => { inboxTree.unmount(); });
   });
 
   test('PrivacyTourScreen, PermissionIntroScreen, and softNotice render cleanly', () => {
@@ -168,7 +290,7 @@ describe('Visual & accessibility invariants across all screens (T11, P01-P10)', 
         }),
       );
     });
-    expect(JSON.stringify(permTree.toJSON())).toContain('Fingerprint lock');
+    expect(JSON.stringify(permTree.toJSON())).toContain('Device lock');
     renderer.act(() => { permTree.unmount(); });
 
     let settingsTree!: renderer.ReactTestRenderer;

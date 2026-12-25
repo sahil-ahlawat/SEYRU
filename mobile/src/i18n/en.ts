@@ -13,7 +13,7 @@ export const en = {
     resumeSetup: 'Resume setup',
     keysTitle: 'Local device keys',
     keysBody:
-      'Your identity keys are created on this device and bound to your biometrics. There is no cloud backup or account recovery. Resetting this app or losing your device permanently removes access until you pair again.',
+      'Your identity keys are created and encrypted on this device. When available, Seyru uses your device lock (biometrics or passcode) to protect access. There is no cloud backup or account recovery.',
     eligibilityTitle: 'Eligibility, terms & privacy',
     eligibilityBody:
       'You must meet the minimum age in your region and accept the Terms of Use and Privacy Policy before sending messages or invitations.',
@@ -22,7 +22,7 @@ export const en = {
     modeRecommended: 'Recommended',
     modeStandardTitle: 'Standard',
     modeStandardDesc:
-      'Instant biometric unlock on launch and when switching apps. Screenshot blocking and auto-clear chats.',
+      'Uses your device lock (biometrics or passcode) on launch and when switching apps. Screenshot blocking and auto-clear chats.',
     modeHighTitle: 'High',
     modeHighDesc:
       'Adds strict relay-only voice and video calls to hide your IP address, plus stricter local protection.',
@@ -32,9 +32,9 @@ export const en = {
     cameraConsentTitle: 'Camera & biometrics',
     cameraConsentBody:
       'Camera permission is only used when you scan a contact QR code or join a video call.',
-    biometricMissingTitle: 'Biometric enrollment required',
+    biometricMissingTitle: 'Device lock recommended',
     biometricMissingBody:
-      'Enroll Face ID, Touch ID, or a strong device biometric in system settings before securing your identity. You can choose Standard mode if camera hardware is unavailable.',
+      'Enable a screen lock or biometric in your device security settings to add extra protection when opening Seyru.',
     openDeviceSettings: 'Open device settings',
     continueAction: 'Continue',
     backAction: 'Back',
@@ -43,19 +43,19 @@ export const en = {
   lock: {
     statusLocked: 'Locked',
     statusChecking: 'Checking viewer…',
-    statusAuthPending: 'Confirming biometric…',
+    statusAuthPending: 'Confirming device lock…',
     headingLocked: 'Chats hidden',
     headingChecking: 'Unlocking…',
-    bodyLocked: 'Unlock with your device biometrics to open your conversations.',
-    bodyStandardLocked: 'Unlock with your device biometrics to open your conversations.',
+    bodyLocked: 'Unlock with your device lock or biometrics to open your conversations.',
+    bodyStandardLocked: 'Unlock with your device lock or biometrics to open your conversations.',
     bodyChecking: 'Confirming your unlock.',
-    unlockButton: 'Unlock with biometrics',
+    unlockButton: 'Unlock',
     lockNow: 'Lock now',
     openPrivacySettings: 'Privacy settings',
     recoveryHelp: 'Recovery help',
     recoveryHelpBody:
-      'Seyru keys are bound to this device and current biometric enrollment. If biometrics changed or keys were invalidated, erase this identity and pair again with your contacts.',
-    biometricLockout: 'Biometric authentication is temporarily locked. Wait or unlock your device passcode first.',
+      'Seyru keys stay on this device and use your system lock when enabled. If you erase this identity or lose your device, pair again with your contacts.',
+    biometricLockout: 'Authentication is temporarily locked. Wait a moment or unlock your device screen lock first.',
     resetIdentity: 'Erase this identity',
     resetConfirmTitle: 'Erase local identity?',
     resetConfirmBody:
@@ -66,7 +66,7 @@ export const en = {
   inbox: {
     title: 'Chats',
     guardOn: 'High privacy on',
-    guardStandard: 'Biometric lock on',
+    guardStandard: 'Device lock on',
     guardMaximum: 'Maximum privacy on',
     emptyTitle: 'No contacts yet',
     emptyBody: 'Invite someone you know using a one-time QR code. No phone number or directory.',
@@ -208,7 +208,7 @@ export const en = {
     title: 'Privacy',
     backLabel: 'Settings',
     viewerGuardCard: 'Protection mode',
-    viewerGuardDesc: 'Instant biometric unlock, screenshot blocking, and auto-clear chats.',
+    viewerGuardDesc: 'Uses your device lock on unlock, screenshot blocking, and auto-clear chats.',
     callRelayCard: 'Call relay',
     callRelayDesc: 'Hide your network address from the person you call.',
     unreadCard: 'Unread messages · 24 hours',

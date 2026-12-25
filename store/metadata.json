@@ -4,17 +4,17 @@
     "name": "Seyru – Private Messenger",
     "subtitle": "Just between us.",
     "keywords": "chat,voice,video,calls,invite,qr,ephemeral,disappearing,messages,photo,biometric,screen",
-    "promotional": "Choose who can reach you. Connect by QR, share a moment once and use viewer guard to hide conversations when you step away.",
+    "promotional": "Choose who can reach you. Connect by QR, share a moment once and use device lock to hide conversations when you step away.",
     "category": "Social Networking",
     "price": "Free",
     "version": "1.0.0"
   },
   "play": {
     "title": "Seyru – Private Messenger",
-    "short": "Invite-only chats, disappearing photos and private voice and video calls.",
+    "short": "Invite-only encrypted chats with QR, gallery, or one-time Seyru ID pairing.",
     "category": "Communication",
     "price": "Free"
   },
-  "description": "Just between us.\n\nSeyru is a one-to-one messenger for people you already know. Set up an identity on your device without entering a phone number or email. Scan an invitation and verify the person you are connecting with.\n\nShare a message, a voice note, a photo or a short video. Start a voice or video call from your conversation. Messages and calls use end-to-end encryption.\n\nChoose how your screen behaves\nUnlock conversations with your device biometrics. On supported devices, optional viewer guard uses the front camera to hide chats if it stops detecting a face or detects another one. The check runs on your device. It cannot identify every viewer or prevent someone from photographing the screen.\n\nKeep a shorter history\nRead messages clear when you leave. By default, unread messages expire within 24 hours. Open view-once media when you are ready. A recipient may still keep a copy outside Seyru.\n\nStay in control\nBlock a contact, choose what to include in a report or erase your local identity from Settings. There is no cloud chat backup. If you lose your device or erase its keys, you will need to reconnect with your contacts.\n\nSupported device biometrics are required. Calls and delivery require an internet connection. Camera, microphone and notification access depend on the features you choose.",
-  "firstRelease": "First release of Seyru with QR invitations, one-to-one chat, view-once media, viewer guard and voice and video calls."
+  "description": "Just between us.\n\nSeyru is a one-to-one messenger for people you already know. Set up an identity on your device without entering a phone number or email. Connect by showing a QR code, scanning live with your camera, choosing a QR photo from your gallery, or sharing a one-time 5-minute Seyru ID — then verify the matching safety code on both phones.\n\nShare encrypted messages, files, and view-once photos. Messages and attachments are end-to-end encrypted between paired devices. Long swipe right on any conversation in your inbox to delete it smoothly with undo.\n\nChoose how your screen behaves\nSeyru automatically uses your device's own system lock (biometrics or screen lock passcode) when enabled — no forced setup for a single lock type. Screenshot blocking helps hide conversations and app switcher previews. Optional High and Maximum modes add stricter relay and session protections.\n\nKeep a shorter history\nRead messages clear when you leave. By default, unread messages expire within 24 hours. Open view-once photos when you are ready. A recipient may still keep a copy outside Seyru.\n\nStay in control\nBlock a contact, report selected evidence, or erase your local identity from Settings at any time. There is no cloud chat backup. If you lose your device or erase its keys, you will need to pair again with your contacts.\n\nInternet connection required for delivery. Camera, microphone, and notification permissions are optional and requested only for the features you choose.",
+  "firstRelease": "First release of Seyru with QR, gallery and one-time Seyru ID pairing, end-to-end encrypted chat, swipe-to-delete conversations, view-once media, adaptive call quality profiles, and dynamic device lock."
 }

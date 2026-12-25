@@ -64,6 +64,7 @@ type Invitation struct {
 	InviteID           string
 	CreatorRouteID     string
 	InviteSecretDigest []byte
+	ShortCodeDigest    []byte
 	CreatorBundleEnc   string
 	RedeemerRouteID    string
 	RedeemerBundleEnc  string
@@ -664,12 +665,58 @@ func (s *SQLiteStore) RevokeRoute(ctx context.Context, routeID string, now time.
 func (s *SQLiteStore) CreateInvite(ctx context.Context, inv Invitation) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	_, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, `
 		INSERT INTO invitations(invite_id, creator_route_id, invite_secret_digest, creator_bundle_enc, status, created_at_utc, expires_at_utc)
 		VALUES(?, ?, ?, ?, 'pending', ?, ?)`,
 		inv.InviteID, inv.CreatorRouteID, inv.InviteSecretDigest, inv.CreatorBundleEnc, inv.CreatedAtUTC, inv.ExpiresAtUTC,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	if len(inv.ShortCodeDigest) == 32 {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO invite_codes(code_digest, invite_id, expires_at_utc)
+			VALUES(?, ?, ?)`,
+			inv.ShortCodeDigest, inv.InviteID, inv.ExpiresAtUTC,
+		); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// LookupInviteByCodeDigest resolves a pending, unexpired inviteId from the SHA-256 digest of a Seyru ID.
+// Never leaks creator route ID or encrypted bundle until RedeemInvite succeeds.
+func (s *SQLiteStore) LookupInviteByCodeDigest(ctx context.Context, codeDigest []byte, now time.Time) (string, string, error) {
+	if len(codeDigest) != 32 {
+		return "", "", ErrNotFound
+	}
+	var inviteID, expStr, status string
+	err := s.reader().QueryRowContext(ctx, `
+		SELECT i.invite_id, i.expires_at_utc, i.status
+		FROM invite_codes c
+		JOIN invitations i ON i.invite_id = c.invite_id
+		WHERE c.code_digest = ?`, codeDigest,
+	).Scan(&inviteID, &expStr, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrNotFound
+	}
+	if err != nil {
+		return "", "", err
+	}
+	exp, err := time.Parse(time.RFC3339Nano, expStr)
+	if err != nil || !now.Before(exp) {
+		return "", "", ErrGone
+	}
+	if status != "pending" {
+		return "", "", ErrConflict
+	}
+	return inviteID, expStr, nil
 }
 
 func (s *SQLiteStore) RedeemInvite(ctx context.Context, inviteID string, secretDigest []byte, redeemerRouteID, redeemerBundle string, now time.Time) (Invitation, error) {
@@ -1343,6 +1390,9 @@ func (s *SQLiteStore) SweepExpired(ctx context.Context, now time.Time) ([]string
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM delivery_dedup WHERE expires_at_utc <= ?`, nowStr); err != nil && !isMissingTableErr(err) {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM invite_codes WHERE expires_at_utc <= ?`, nowStr); err != nil && !isMissingTableErr(err) {
 		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM blob_leases WHERE expires_at_utc <= ?`, nowStr); err != nil {

@@ -105,7 +105,7 @@ export function OnboardingScreen({
               {en.brand.subtitle}
             </Text>
             <Text style={styles.noteText} allowFontScaling maxFontSizeMultiplier={2.0}>
-              Create a private profile on this phone. Protected by your device biometrics — works fast in any lighting and on every Android phone.
+              Create a private profile on this phone. Protected automatically by your device’s own lock (biometrics or passcode).
             </Text>
             <View style={styles.bottomCta}>
               <Button
@@ -246,7 +246,7 @@ export function OnboardingScreen({
             <Button
               testID="onboarding-mode-continue"
               variant="primary"
-              disabled={busy || !capabilities.biometricEnrolled}
+              disabled={busy}
               title={busy ? 'Follow the device prompt…' : 'Create profile & unlock'}
               onPress={onCompleteSetup}
             />

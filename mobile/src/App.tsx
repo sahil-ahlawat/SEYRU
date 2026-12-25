@@ -245,6 +245,14 @@ export function App(): React.JSX.Element {
           }
           dispatch({ type: 'MESSAGES_LOADED', messages });
           dispatch({ type: 'NAVIGATE', route: { name: 'chat', routeId: target.route } });
+          return;
+        }
+      }
+      const qrTarget = coordinator?.qrPickerReturn;
+      if (coordinator && qrTarget) {
+        coordinator.qrPickerReturn = null;
+        if (qrTarget.until > Date.now()) {
+          dispatch({ type: 'NAVIGATE', route: { name: 'pairing' } });
         }
       }
     } catch (err) {
@@ -340,7 +348,10 @@ export function App(): React.JSX.Element {
     try {
       setPrivacyTourOpen(false);
       setOffers(new Set());
-      if (syncRef.current) syncRef.current.pickerReturn = null;
+      if (syncRef.current) {
+        syncRef.current.pickerReturn = null;
+        syncRef.current.qrPickerReturn = null;
+      }
       await seyruBridge.eraseIdentity(3000);
       const freshGuard = await seyruBridge.getGuardSnapshot();
       dispatch({ type: 'IDENTITY_ERASED' });
@@ -374,6 +385,21 @@ export function App(): React.JSX.Element {
       dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) });
     }
   };
+
+  const handleDeleteConversation = useCallback(
+    async (routeId: string) => {
+      const gen = guardRef.current.sessionGeneration;
+      syncRef.current?.forgetMedia(routeId);
+      try {
+        await seyruBridge.clearConversation(routeId, gen);
+        await seyruBridge.removeContact(routeId, gen);
+        await refreshContacts(gen);
+      } catch (err) {
+        dispatch({ type: 'SET_ERROR', error: toErrorPayload(err) });
+      }
+    },
+    [refreshContacts],
+  );
 
   const findContact = (routeId: string): OpaqueContactSummary | undefined =>
     state.contacts.find((c) => c.routeId === routeId);
@@ -606,8 +632,13 @@ export function App(): React.JSX.Element {
             noFaceWarning={noFaceWarning}
             contacts={inboxContacts}
             error={state.errorBanner}
+            hapticsEnabled={state.hapticsEnabled}
+            reducedMotion={state.reducedMotion}
             onOpenChat={(id) => {
               void handleOpenChat(id);
+            }}
+            onDeleteConversation={(id) => {
+              void handleDeleteConversation(id);
             }}
             onAddByQr={() => dispatch({ type: 'NAVIGATE', route: { name: 'pairing' } })}
             onOpenSettings={() =>
@@ -836,8 +867,13 @@ export function App(): React.JSX.Element {
         noFaceWarning={noFaceWarning}
         contacts={inboxContacts}
         error={state.errorBanner}
+        hapticsEnabled={state.hapticsEnabled}
+        reducedMotion={state.reducedMotion}
         onOpenChat={(id) => {
           void handleOpenChat(id);
+        }}
+        onDeleteConversation={(id) => {
+          void handleDeleteConversation(id);
         }}
         onAddByQr={() => dispatch({ type: 'NAVIGATE', route: { name: 'pairing' } })}
         onOpenSettings={() =>

@@ -35,6 +35,12 @@ export interface DeviceCapabilities {
   biometricAvailable: boolean;
   biometricEnrolled: boolean;
   biometricStrong: boolean;
+  /** True when any biometric OR device screen lock (PIN/pattern/password) is enabled. */
+  deviceLockEnrolled?: boolean;
+  /** OS-reported authentication kind without hardcoding a specific modality. */
+  biometricKind?: 'biometric' | 'face_id' | 'touch_id' | 'optic_id' | 'device_credential' | 'none';
+  /** Human-readable OS lock label (e.g., 'Device biometrics', 'Face ID', 'Screen lock'). */
+  biometricDisplayName?: string;
   frontCameraAvailable: boolean;
   cameraPermissionGranted: boolean;
   micPermissionGranted: boolean;

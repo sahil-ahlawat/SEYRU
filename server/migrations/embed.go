@@ -19,3 +19,9 @@ var DeliveryDedupUpSQL string
 
 //go:embed 003_delivery_dedup.down.sql
 var DeliveryDedupDownSQL string
+
+//go:embed 004_invite_short_codes.up.sql
+var InviteShortCodesUpSQL string
+
+//go:embed 004_invite_short_codes.down.sql
+var InviteShortCodesDownSQL string

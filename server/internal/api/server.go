@@ -90,6 +90,7 @@ func (s *Server) PublicRouter() http.Handler {
 		r.Post("/challenges", s.handleCreateChallenge)
 
 		r.Post("/invites", s.handleCreateInvite)
+		r.Post("/invites/lookup", s.handleLookupInvite)
 		r.Post("/invites/redeem", s.handleRedeemInvite)
 		r.Post("/invites/{inviteId}/confirm", s.handleConfirmInvite)
 		r.Post("/invites/{inviteId}/status", s.handleConfirmInvite)
@@ -371,6 +372,7 @@ func (s *Server) handleCreateInvite(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		RouteID            string `json:"routeId"`
 		InviteSecretDigest string `json:"inviteSecretDigestHex"`
+		ShortCodeDigest    string `json:"shortCodeDigestHex"`
 		CreatorBundleEnc   string `json:"creatorBundleEnc"`
 	}
 	if !readBoundedJSON(w, r, 16*1024, &req) {
@@ -387,6 +389,15 @@ func (s *Server) handleCreateInvite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "invalid_invite_payload")
 		return
 	}
+	var shortCodeBytes []byte
+	if strings.TrimSpace(req.ShortCodeDigest) != "" {
+		sb, err := hex.DecodeString(strings.TrimSpace(req.ShortCodeDigest))
+		if err != nil || len(sb) != 32 {
+			writeErr(w, http.StatusBadRequest, "invalid_short_code_digest")
+			return
+		}
+		shortCodeBytes = sb
+	}
 	inviteID, err := auth.NewOpaqueID()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal_error")
@@ -398,15 +409,70 @@ func (s *Server) handleCreateInvite(w http.ResponseWriter, r *http.Request) {
 		InviteID:           inviteID,
 		CreatorRouteID:     req.RouteID,
 		InviteSecretDigest: digestBytes,
+		ShortCodeDigest:    shortCodeBytes,
 		CreatorBundleEnc:   req.CreatorBundleEnc,
 		CreatedAtUTC:       nowStr,
 		ExpiresAtUTC:       expStr,
 	})
 	if err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeErr(w, http.StatusConflict, "short_code_collision")
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "create_invite_failed")
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]string{
+		"inviteId":     inviteID,
+		"expiresAtUtc": expStr,
+	})
+}
+
+func (s *Server) handleLookupInvite(w http.ResponseWriter, r *http.Request) {
+	tok, ok := auth.ParseBearer(r.Header.Get("Authorization"))
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	ip := s.clientIP(r)
+	now := time.Now().UTC()
+	// Strict brute-force limit on short Seyru ID lookups: 10 attempts/min/IP.
+	allowed, err := s.store.CheckRateLimit(r.Context(), "invite_lookup:"+ip, 10, 10.0/60.0, now)
+	if err != nil || !allowed {
+		w.Header().Set("Retry-After", "30")
+		writeErr(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	var req struct {
+		RouteID       string `json:"routeId"`
+		CodeDigestHex string `json:"codeDigestHex"`
+	}
+	if !readBoundedJSON(w, r, 1024, &req) {
+		return
+	}
+	route, err := s.store.GetRoute(r.Context(), req.RouteID, now)
+	if err != nil || !auth.VerifyTokenDigest(s.cfg.CapabilityHMAC, tok, route.ReadDigest) {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	codeDigest, err := hex.DecodeString(strings.TrimSpace(req.CodeDigestHex))
+	if err != nil || len(codeDigest) != 32 {
+		writeErr(w, http.StatusBadRequest, "invalid_code_digest")
+		return
+	}
+	inviteID, expStr, err := s.store.LookupInviteByCodeDigest(r.Context(), codeDigest, now)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrGone):
+			writeErr(w, http.StatusGone, "invite_expired")
+		case errors.Is(err, store.ErrConflict):
+			writeErr(w, http.StatusConflict, "invite_unavailable")
+		default:
+			writeErr(w, http.StatusNotFound, "invite_not_found")
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
 		"inviteId":     inviteID,
 		"expiresAtUtc": expStr,
 	})

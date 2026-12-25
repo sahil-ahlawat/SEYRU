@@ -25,7 +25,6 @@ interface LockScreenProps {
  */
 export function LockScreen({
   guard,
-  frontCameraAvailable = true,
   error,
   onUnlock,
   onSwitchToStandardMode,

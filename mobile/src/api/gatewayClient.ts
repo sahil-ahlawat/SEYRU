@@ -90,11 +90,29 @@ export class SeyruGatewayClient {
     routeId: string,
     inviteSecretDigestHex: string,
     creatorBundleEnc: string,
+    shortCodeDigestHex?: string,
   ): Promise<InviteCreateResponse> {
     return this.requestJson<InviteCreateResponse>('/v1/invites', {
       method: 'POST',
       bearer: readCapability,
-      body: { routeId, inviteSecretDigestHex, creatorBundleEnc },
+      body: {
+        routeId,
+        inviteSecretDigestHex,
+        creatorBundleEnc,
+        ...(shortCodeDigestHex ? { shortCodeDigestHex } : {}),
+      },
+    });
+  }
+
+  async lookupInviteByCode(
+    readCapability: string,
+    routeId: string,
+    codeDigestHex: string,
+  ): Promise<InviteCreateResponse> {
+    return this.requestJson<InviteCreateResponse>('/v1/invites/lookup', {
+      method: 'POST',
+      bearer: readCapability,
+      body: { routeId, codeDigestHex },
     });
   }
 

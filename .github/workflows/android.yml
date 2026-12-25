@@ -217,7 +217,7 @@ jobs:
                   acted = True
               if not acted:
                   time.sleep(.8)
-          find('Set up fingerprint')
+          find('Set up screen lock or biometric')
           for label in ('Camera','Microphone','Notifications'):
               assert find(label,True)['checkable']=='true', label
           for _ in range(3):

@@ -1,8 +1,13 @@
-import React from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Avatar } from '../components/Avatar';
 import { Button } from '../components/Button';
 import { ScreenShell } from '../components/ScreenShell';
+import {
+  getQualityProfile,
+  type CallQualityPreset,
+  type CallQualityStageId,
+} from '../calls/adaptiveQuality';
 import { en } from '../i18n/en';
 import { tokens } from '../theme/tokens';
 import type { OpaqueCallState, ProtectionMode } from '../native/types';
@@ -11,6 +16,9 @@ interface CallScreenProps {
   alias: string;
   mode: ProtectionMode;
   call: OpaqueCallState;
+  qualityStage?: CallQualityStageId;
+  qualityPreset?: CallQualityPreset;
+  onChangeQualityPreset?: (preset: CallQualityPreset) => void;
   onAccept: () => void;
   onDecline: () => void;
   onToggleMute: () => void;
@@ -19,6 +27,14 @@ interface CallScreenProps {
   onFlipCamera: () => void;
   onEndCall: () => void;
 }
+
+const QUALITY_OPTIONS: Array<{ id: CallQualityPreset; label: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'low_audio', label: 'Audio' },
+  { id: 'saver_video', label: '180p' },
+  { id: 'balanced_video', label: '360p' },
+  { id: 'hd_video', label: 'HD' },
+];
 
 function formatDuration(totalSeconds: number): string {
   const m = Math.floor(totalSeconds / 60);
@@ -60,6 +76,9 @@ export function CallScreen({
   alias,
   mode,
   call,
+  qualityStage,
+  qualityPreset,
+  onChangeQualityPreset,
   onAccept,
   onDecline,
   onToggleMute,
@@ -68,6 +87,18 @@ export function CallScreen({
   onFlipCamera,
   onEndCall,
 }: CallScreenProps): React.JSX.Element {
+  const [localPreset, setLocalPreset] = useState<CallQualityPreset>('auto');
+  const activePreset = qualityPreset ?? localPreset;
+  const effectiveStageId: CallQualityStageId =
+    qualityStage ??
+    (activePreset === 'auto'
+      ? call.isVideo
+        ? 'balanced_video'
+        : 'low_audio'
+      : activePreset);
+  const profile = getQualityProfile(effectiveStageId);
+  const isLowBand = profile.rank <= 2;
+
   const title = call.isVideo ? en.calls.videoTitle : en.calls.voiceTitle;
   const shieldLabel =
     mode === 'maximum'
@@ -79,6 +110,11 @@ export function CallScreen({
     mode !== 'standard' || call.relayOnly
       ? `${shieldLabel ? shieldLabel + ' • ' : ''}${en.calls.relayOn}`
       : en.calls.directMode;
+
+  const selectPreset = (preset: CallQualityPreset) => {
+    setLocalPreset(preset);
+    onChangeQualityPreset?.(preset);
+  };
 
   return (
     <ScreenShell
@@ -108,10 +144,21 @@ export function CallScreen({
           >
             {callStateLabel(call)}
           </Text>
+          <View style={[styles.qualityPill, isLowBand ? styles.qualityPillLow : undefined]}>
+            <View style={[styles.qualityDot, isLowBand ? styles.qualityDotLow : undefined]} />
+            <Text style={[styles.qualityText, isLowBand ? styles.qualityTextLow : undefined]}>
+              {activePreset === 'auto' ? `Auto · ${profile.label}` : profile.label}
+            </Text>
+          </View>
+          {call.isVideo && profile.audioOnly ? (
+            <Text style={styles.warningNote}>
+              Video paused to keep audio clear on low internet speed.
+            </Text>
+          ) : null}
           <Text style={styles.disclosure} allowFontScaling maxFontSizeMultiplier={1.8}>
             {en.calls.systemTraceDisclosure}
           </Text>
-          {call.cameraEnabled ? (
+          {call.cameraEnabled && !profile.audioOnly ? (
             <Text style={styles.disclosure} allowFontScaling maxFontSizeMultiplier={1.8}>
               {en.calls.videoConsentDisclosure}
             </Text>
@@ -119,6 +166,32 @@ export function CallScreen({
         </View>
 
         <View style={styles.controlsWrap}>
+          <View style={styles.qualityCard}>
+            <Text style={styles.qualityCardTitle}>Call quality</Text>
+            <View style={styles.presetRow}>
+              {(call.isVideo ? QUALITY_OPTIONS : QUALITY_OPTIONS.slice(0, 2)).map((opt) => {
+                const selected = activePreset === opt.id;
+                return (
+                  <Pressable
+                    key={opt.id}
+                    testID={`call-quality-${opt.id}`}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                    onPress={() => selectPreset(opt.id)}
+                    style={[styles.presetBtn, selected ? styles.presetBtnActive : undefined]}
+                  >
+                    <Text style={[styles.presetLabel, selected ? styles.presetLabelActive : undefined]}>
+                      {opt.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <Text style={styles.qualityHint}>
+              Adapts automatically to the slower internet speed on both phones (Opus DTX + FEC).
+            </Text>
+          </View>
+
           {call.state === 'incoming' ? (
             <View style={styles.row}>
               <Button
@@ -162,7 +235,7 @@ export function CallScreen({
                   style={styles.flex}
                 />
               </View>
-              {call.cameraEnabled && mode !== 'maximum' ? (
+              {call.cameraEnabled && mode !== 'maximum' && !profile.audioOnly ? (
                 <Button
                   compact
                   variant="secondary"
@@ -188,8 +261,8 @@ const styles = StyleSheet.create({
   container: {
     flexGrow: 1,
     justifyContent: 'space-between',
-    paddingVertical: tokens.space.xl,
-    gap: tokens.space.xl,
+    paddingVertical: tokens.space.lg,
+    gap: tokens.space.lg,
   },
   relayTag: {
     color: tokens.colors.mint,
@@ -198,8 +271,8 @@ const styles = StyleSheet.create({
   },
   center: {
     alignItems: 'center',
-    gap: tokens.space.md,
-    paddingTop: tokens.space.lg,
+    gap: tokens.space.sm,
+    paddingTop: tokens.space.md,
   },
   avatarRing: {
     width: 112,
@@ -225,6 +298,45 @@ const styles = StyleSheet.create({
   dangerText: {
     color: tokens.colors.danger,
   },
+  qualityPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: tokens.space.xs,
+    backgroundColor: tokens.colors.mintSubtle,
+    borderColor: tokens.colors.mintBorder,
+    borderWidth: 1,
+    borderRadius: tokens.radius.pill,
+    paddingHorizontal: tokens.space.md,
+    paddingVertical: 5,
+    marginTop: tokens.space.xs,
+  },
+  qualityPillLow: {
+    backgroundColor: '#2B2418',
+    borderColor: 'rgba(255, 209, 154, 0.45)',
+  },
+  qualityDot: {
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: tokens.colors.mint,
+  },
+  qualityDotLow: {
+    backgroundColor: tokens.colors.warning,
+  },
+  qualityText: {
+    color: tokens.colors.mint,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  qualityTextLow: {
+    color: tokens.colors.warning,
+  },
+  warningNote: {
+    color: tokens.colors.warning,
+    fontSize: tokens.type.small,
+    textAlign: 'center',
+    maxWidth: 300,
+  },
   disclosure: {
     color: tokens.colors.muted,
     fontSize: tokens.type.small,
@@ -233,7 +345,46 @@ const styles = StyleSheet.create({
     maxWidth: 320,
   },
   controlsWrap: {
-    gap: tokens.space.md,
+    gap: tokens.space.sm,
+  },
+  qualityCard: {
+    backgroundColor: tokens.colors.surface,
+    borderRadius: tokens.radius.panel,
+    padding: tokens.space.md,
+    gap: tokens.space.sm,
+  },
+  qualityCardTitle: {
+    color: tokens.colors.text,
+    fontSize: tokens.type.small,
+    fontWeight: '700',
+  },
+  presetRow: {
+    flexDirection: 'row',
+    gap: tokens.space.xs,
+  },
+  presetBtn: {
+    flex: 1,
+    minHeight: 38,
+    borderRadius: tokens.radius.pill,
+    backgroundColor: tokens.colors.raised,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  presetBtnActive: {
+    backgroundColor: tokens.colors.mint,
+  },
+  presetLabel: {
+    color: tokens.colors.muted,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  presetLabelActive: {
+    color: tokens.colors.onMint,
+  },
+  qualityHint: {
+    color: tokens.colors.muted,
+    fontSize: 12,
+    lineHeight: 17,
   },
   row: {
     flexDirection: 'row',

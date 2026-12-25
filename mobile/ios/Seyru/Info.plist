@@ -21,7 +21,7 @@
   <key>CFBundleVersion</key>
   <string>1</string>
   <key>NSFaceIDUsageDescription</key>
-  <string>Use Face ID to unlock your Seyru conversations on this device.</string>
+  <string>Use your device biometrics to unlock your Seyru conversations on this device.</string>
   <key>NSCameraUsageDescription</key>
   <string>Scan contact invitations, take photos, make video calls or check for another viewer when viewer guard is on.</string>
   <key>NSMicrophoneUsageDescription</key>

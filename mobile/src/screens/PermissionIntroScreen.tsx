@@ -40,10 +40,12 @@ export function PermissionIntroScreen({
   const autoPrompted = useRef<Set<PermStep>>(new Set());
   const current = steps[Math.min(stepIdx, steps.length - 1)]!;
 
+  const lockReady = Boolean(capabilities.biometricEnrolled || capabilities.deviceLockEnrolled);
+
   const isGranted = (step: PermStep): boolean => {
     switch (step) {
       case 'biometric':
-        return capabilities.biometricEnrolled;
+        return lockReady;
       case 'camera':
         return capabilities.cameraPermissionGranted;
       case 'microphone':
@@ -61,18 +63,20 @@ export function PermissionIntroScreen({
     }
   }, [stepIdx, steps.length, onComplete]);
 
-  // Auto-advance cleanly if biometric becomes enrolled after returning from Settings
+  // Auto-advance cleanly if device lock becomes enabled after returning from Settings
   useEffect(() => {
-    if (current === 'biometric' && capabilities.biometricEnrolled && autoPrompted.current.has('biometric')) {
+    if (current === 'biometric' && lockReady && autoPrompted.current.has('biometric')) {
       const t = setTimeout(advance, 450);
       return () => clearTimeout(t);
     }
     return undefined;
-  }, [current, capabilities.biometricEnrolled, advance]);
+  }, [current, lockReady, advance]);
 
   const triggerRequest = useCallback(
     async (step: PermStep) => {
-      if (requesting || busy) return;
+      if (requesting || busy) {
+        return;
+      }
       if (isGranted(step)) {
         advance();
         return;
@@ -84,7 +88,9 @@ export function PermissionIntroScreen({
           if (Platform.OS === 'android') {
             await NativeModules.SeyruDeviceSettings.openEnrollment(false);
           } else {
-            Alert.alert('Set up biometrics', 'Open Settings and enable Face ID or Touch ID.');
+            void Linking.openSettings().catch(() =>
+              Alert.alert('Set up device lock', 'Open Settings to configure your system lock or biometrics.'),
+            );
           }
           return;
         }
@@ -125,13 +131,20 @@ export function PermissionIntroScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current]);
 
+  const lockName =
+    capabilities.biometricDisplayName && capabilities.biometricDisplayName !== 'None set'
+      ? capabilities.biometricDisplayName
+      : 'device lock';
+
   const meta = {
     biometric: {
-      badge: capabilities.biometricEnrolled ? 'READY' : 'REQUIRED',
-      title: 'Fingerprint lock',
-      body: 'Unlocks your chats and hardware keys. No one else can open Seyru.',
-      cta: capabilities.biometricEnrolled ? 'Continue' : Platform.OS === 'android' ? 'Set up fingerprint' : 'Set up biometrics',
-      optional: false,
+      badge: lockReady ? 'READY' : 'OPTIONAL',
+      title: 'Device lock',
+      body: lockReady
+        ? `Seyru will use ${lockName} via your operating system whenever you unlock.`
+        : 'Uses whichever lock your phone supports — biometrics or passcode. Enable one anytime in Settings.',
+      cta: lockReady ? 'Continue' : 'Open security settings',
+      optional: true,
       Graphic: PermBiometricGraphic,
     },
     camera: {
@@ -204,11 +217,11 @@ export function PermissionIntroScreen({
             onPress={() => void triggerRequest(current)}
           />
 
-          {current === 'biometric' && !granted && Platform.OS === 'android' ? (
+          {current === 'biometric' && !granted ? (
             <Button
               compact
               variant="ghost"
-              title="I added a fingerprint — Check again"
+              title="I enabled device lock — Check again"
               disabled={busy || requesting}
               onPress={() => void onRefreshAccess()}
             />

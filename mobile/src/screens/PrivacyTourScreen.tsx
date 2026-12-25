@@ -39,8 +39,8 @@ const SLIDES: Slide[] = [
   {
     id: 'guard',
     tag: 'APP LOCK',
-    title: 'Instant biometric lock',
-    body: 'Locks the second you switch apps. Opens fast with fingerprint — works in the dark on any phone.',
+    title: 'Instant device lock',
+    body: 'Locks the second you switch apps. Uses whatever your phone supports — biometrics or passcode.',
     Graphic: FaceGuardGraphic,
   },
   {

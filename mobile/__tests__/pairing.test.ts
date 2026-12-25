@@ -1,4 +1,4 @@
-import {Pairing,parseTicket} from '../src/api/pairing';
+import {isShortSeyruId, normalizeSeyruId, Pairing, parseTicket} from '../src/api/pairing';
 
 const inviteId = 'c'.repeat(32);
 const secret = 's'.repeat(43);
@@ -66,4 +66,70 @@ test('both people must approve before either device saves a peer', async () => {
   await next.start();
   next.stop();
   check(state.status === 'cancelled');
+});
+
+test('normalizes Seyru IDs and completes short-code pairing with mutual confirmation', async () => {
+  check(normalizeSeyruId('sry 7k4m9 p2x8q') === 'SRY-7K4M9-P2X8Q');
+  check(isShortSeyruId('7K4M9-P2X8Q') === true);
+  check(isShortSeyruId('SEYRU2.abc') === false);
+
+  const finished: string[] = [];
+  let savedCodeDigest = '';
+  const state = {
+    inviteId,
+    creatorConfirmed: false,
+    redeemerConfirmed: false,
+    status: 'pending',
+    redeemerBundleEnc: 'sealed-b',
+    redeemerRouteId: b,
+  };
+  const api = {
+    async createInvite(_r: string, _route: string, _d: string, _b: string, codeDigest?: string) {
+      savedCodeDigest = codeDigest ?? '';
+      return {inviteId, expiresAtUtc: new Date(Date.now() + 300000).toISOString()};
+    },
+    async lookupInviteByCode(_r: string, _route: string, codeDigest: string) {
+      check(codeDigest === savedCodeDigest && codeDigest.length === 64);
+      return {inviteId, expiresAtUtc: new Date(Date.now() + 300000).toISOString()};
+    },
+    async redeemInvite() {
+      state.status = 'redeemed';
+      return {inviteId, creatorRouteId: a, creatorBundleEnc: 'sealed-a', status: state.status};
+    },
+    async checkInvite() { return {...state}; },
+    async confirmInvite(_read: string, id: string, route: string) {
+      check(id === inviteId);
+      if (route === a) {
+        state.creatorConfirmed = true;
+      } else {
+        state.redeemerConfirmed = true;
+      }
+      if (state.creatorConfirmed && state.redeemerConfirmed) {
+        state.status = 'confirmed';
+      }
+      return {...state};
+    },
+    async cancelInvite() { state.status = 'cancelled'; return {cancelled: true}; },
+  };
+  const phone = (routeId: string) => new Pairing(api, async (op) => {
+    if (op === 'newId') { return 'SRY-7K4M9-P2X8Q'; }
+    if (op === 'deriveId') {
+      return JSON.stringify({code: 'SRY-7K4M9-P2X8Q', key, secret, digest: 'd'.repeat(64), codeDigest: 'e'.repeat(64)});
+    }
+    if (op === 'pack') { return JSON.stringify({key, secret, digest: 'd'.repeat(64), sealed: 'sealed-' + routeId[0]}); }
+    if (op === 'qr') { return 'image'; }
+    if (op === 'finish') { finished.push(routeId); }
+    return 'A1B2 C3D4 E5F6 G7H8';
+  }, async () => ({routeId, readCapability: routeId + '1'.repeat(11), writeCapability: routeId + '2'.repeat(11)}), 'standard');
+
+  const alice = phone(a);
+  const bob = phone(b);
+  await alice.startWithNewShortId();
+  check(alice.view.step === 'waiting' && alice.view.shortCode === 'SRY-7K4M9-P2X8Q');
+  await bob.redeemShortId('sry 7k4m9 p2x8q');
+  await alice.poll();
+  await bob.poll('Alice');
+  await alice.poll('Bob');
+  await bob.poll();
+  check(finished.join(',') === [a, b].join(','));
 });

@@ -53,6 +53,10 @@ func main() {
 		logger.Error("failed_apply_migration_3", "err", err.Error())
 		os.Exit(1)
 	}
+	if err := st.ApplyMigrationSQL(context.Background(), 4, migrations.InviteShortCodesUpSQL); err != nil {
+		logger.Error("failed_apply_migration_4", "err", err.Error())
+		os.Exit(1)
+	}
 
 	blobStore, err := blob.NewLocalBlobStore(cfg.BlobDir)
 	if err != nil {

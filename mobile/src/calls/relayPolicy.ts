@@ -1,5 +1,22 @@
 import { validateTurnUri } from '../api/endpointPolicy';
 import type { ProtectionMode } from '../native/types';
+export {
+  AdaptiveQualityController,
+  CALL_QUALITY_STAGES,
+  buildOpusFmtp,
+  buildVideoSenderParams,
+  classifyNetworkSample,
+  decodeQualityHint,
+  encodeQualityHint,
+  getQualityProfile,
+  tuneSdpForStage,
+  type AdaptiveDecision,
+  type CallQualityPreset,
+  type CallQualityProfile,
+  type CallQualityStageId,
+  type NetworkTelemetrySample,
+  type QualityHintMessage,
+} from './adaptiveQuality';
 
 /**
  * Relay-only WebRTC policy (S04 / T06) + bandwidth-efficient 360p / Opus-DTX optimization.

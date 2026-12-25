@@ -40,8 +40,9 @@ export class SeyruSyncCoordinator {
   private ackQueue: Array<{ routeId: string; deliveryId: string }> = [];
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Keep only a short-lived opaque return destination across the OS file picker lock.
+  // Keep only a short-lived opaque return destination across the OS file/QR picker lock.
   pickerReturn: {route: string; until: number} | null = null;
+  qrPickerReturn: {until: number} | null = null;
   private sessions = new Map<string, Promise<LiveMedia>>();
   private ticker: ReturnType<typeof setInterval> | null = null;
 

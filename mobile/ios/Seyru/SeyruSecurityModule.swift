@@ -96,6 +96,9 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             "biometricAvailable": bio.available,
             "biometricEnrolled": bio.enrolled,
             "biometricStrong": bio.strong,
+            "deviceLockEnrolled": bio.deviceLockEnrolled,
+            "biometricKind": bio.kind,
+            "biometricDisplayName": bio.displayName,
             "frontCameraAvailable": frontCam,
             "cameraPermissionGranted": AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
             "micPermissionGranted": AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
@@ -123,6 +126,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
     private let invalid = URLError(.cannotDecodeContentData)
     private var selected: (String, URL)?
     private var picker: FileChoice?
+    private var pendingQrTicket: (String, Date)?
     private weak var preview: UIImageView?
 
     private func clearLive() {
@@ -489,6 +493,15 @@ public final class SeyruSecurityModule: RCTEventEmitter {
     }
 
     @objc
+    public func switchToStandardMode(
+        _ resolve: @escaping RCTPromiseResolveBlock,
+        rejecter reject: @escaping RCTPromiseRejectBlock
+    ) {
+        fsm.setMode(.standard)
+        requestUnlockInternal(settingsOnly: false, resolve: resolve, reject: reject)
+    }
+
+    @objc
     public func requestSettingsUnlock(
         _ generation: Double,
         resolver resolve: @escaping RCTPromiseResolveBlock,
@@ -589,6 +602,37 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         resolve(mapped)
     }
 
+    private func launchQrGalleryPicker(
+        _ resolve: @escaping RCTPromiseResolveBlock,
+        _ reject: @escaping RCTPromiseRejectBlock
+    ) {
+        DispatchQueue.main.async {
+            guard let vc = self.window?.rootViewController, self.picker == nil else {
+                resolve("")
+                return
+            }
+            let sheet = UIDocumentPickerViewController(forOpeningContentTypes: [.image], asCopy: true)
+            let choice = FileChoice { url in
+                self.picker = nil
+                guard let url = url else { resolve(""); return }
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                guard let data = try? Data(contentsOf: url),
+                      let image = UIImage(data: data),
+                      let cgImage = image.cgImage,
+                      let ticket = SeyruCameraGuard.decodeQr(from: cgImage) else {
+                    resolve("")
+                    return
+                }
+                self.pendingQrTicket = (ticket, Date().addingTimeInterval(120))
+                resolve(ticket)
+            }
+            self.picker = choice
+            sheet.delegate = choice
+            vc.present(sheet, animated: true)
+        }
+    }
+
     @objc
     public func pairDevice(_ op: String, payload: String, generation: Double, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         guard let master = requireUnlockedKey(generation: generation, reject: reject) else { return }
@@ -598,8 +642,57 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             let gen = UInt64(max(0,generation))
             let current = fsm.snapshot().mode
             if op == "stop" { cameraGuard.endScan(); resolve(""); return }
+            if op == "newId" {
+                let alphabet = Array("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+                var bytes = [UInt8](repeating: 0, count: 10)
+                _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+                let chars = bytes.map { alphabet[Int($0) % alphabet.count] }
+                resolve("SRY-\(String(chars[0..<5]))-\(String(chars[5..<10]))")
+                return
+            }
+            if op == "deriveId" {
+                let raw = (p["code"] as? String ?? "").uppercased().filter { $0.isASCII && ($0.isNumber || $0.isLetter) }
+                let core = raw.hasPrefix("SRY") && raw.count == 13 ? String(raw.dropFirst(3)) : raw
+                let allowed = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
+                guard core.count == 10, core.allSatisfy({ allowed.contains($0) }) else { throw invalid }
+                let formatted = "SRY-\(core.prefix(5))-\(core.suffix(5))"
+                func shaData(_ s: String) -> Data { Data(SHA256.hash(data: Data(s.utf8))) }
+                func b64url(_ d: Data) -> String {
+                    d.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+                }
+                func shaHex(_ s: String) -> String {
+                    SHA256.hash(data: Data(s.utf8)).map { String(format: "%02x", $0) }.joined()
+                }
+                let derivedKey = b64url(shaData("seyru-bundle-key-v1|\(core)"))
+                let derivedSecret = b64url(shaData("seyru-secret-v1|\(core)"))
+                let out: [String: String] = [
+                    "code": formatted,
+                    "key": derivedKey,
+                    "secret": derivedSecret,
+                    "digest": shaHex(derivedSecret),
+                    "codeDigest": shaHex("seyru-code-v1|\(core)"),
+                ]
+                resolve(String(decoding: try JSONSerialization.data(withJSONObject: out), as: UTF8.self))
+                return
+            }
+            if op == "pickQr" {
+                launchQrGalleryPicker(resolve, reject)
+                return
+            }
+            if op == "claimQr" {
+                let saved = pendingQrTicket
+                pendingQrTicket = nil
+                if let saved = saved, saved.1 > Date() {
+                    resolve(saved.0)
+                } else {
+                    resolve("")
+                }
+                return
+            }
             if op == "scan" {
-                cameraGuard.scan(generation:gen, rear:current == .standard) { resolve($0) }
+                cameraGuard.scan(generation: gen, rear: true, onPickGallery: {
+                    self.launchQrGalleryPicker(resolve, reject)
+                }) { resolve($0) }
                 return
             }
             if op == "qr" {

@@ -4,7 +4,7 @@ import {Banner} from '../components/Banner';
 import {Button} from '../components/Button';
 import {ScreenShell} from '../components/ScreenShell';
 import {tokens} from '../theme/tokens';
-import {isShortSeyruId, Pairing, type PairView} from '../api/pairing';
+import {extractInviteInput, isShortSeyruId, Pairing, type PairView} from '../api/pairing';
 import type {SeyruSyncCoordinator} from '../api/syncCoordinator';
 import {seyruBridge} from '../native/SeyruSecurityBridge';
 import type {ProtectionMode} from '../native/types';
@@ -19,15 +19,20 @@ type Props = {
   onLockNow: () => void;
 };
 
-type PairInputMode = 'show' | 'show_id' | 'camera' | 'gallery' | 'enter_id';
+type PairInputMode = 'show_id' | 'camera' | 'gallery' | 'enter_id';
+
+function formatCountdown(msRemaining: number): string {
+  const totalSec = Math.max(0, Math.ceil(msRemaining / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
 
 export function PairingScreen({generation, mode, noFaceWarning, coordinator, onBack, onDone, onLockNow}: Props) {
   const active = useRef<Pairing | null>(null);
   const claimedRef = useRef(false);
   const [view, setView] = useState<PairView>({step: 'start'});
-  const [alias, setAlias] = useState('');
   const [idInput, setIdInput] = useState('');
-  const [showIdForm, setShowIdForm] = useState(false);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [scanLabel, setScanLabel] = useState('');
@@ -44,30 +49,25 @@ export function PairingScreen({generation, mode, noFaceWarning, coordinator, onB
   const reset = useCallback((label = '') => {
     stop();
     setView({step: 'start'});
-    setAlias('');
     setNotice(label);
     setScanLabel('');
     setBusy(false);
   }, [stop]);
 
-  const update = useCallback(async (pair: Pairing, name?: string) => {
+  const update = useCallback(async (pair: Pairing) => {
     try {
-      await pair.poll(name);
+      await pair.poll();
       if (active.current !== pair) {
         return;
       }
       setView(pair.view);
       if (pair.view.step === 'complete') {
         active.current = null;
-        await done.current().catch(() => setNotice('Contact saved. Unlock again to refresh your inbox.'));
+        await done.current().catch(() => setNotice('Contact added. Open your inbox to chat.'));
       }
     } catch {
       if (active.current === pair) {
-        reset('Pairing ended. Check your connection and try a new code.');
-      }
-    } finally {
-      if (active.current === pair && name !== undefined) {
-        setBusy(false);
+        reset('Pairing ended. Check your connection and try again.');
       }
     }
   }, [reset]);
@@ -81,8 +81,8 @@ export function PairingScreen({generation, mode, noFaceWarning, coordinator, onB
       }
       setNow(time);
       if (time >= pair.view.until) {
-        reset('Code expired. Start again.');
-      } else if (pair.view.step !== 'compare') {
+        reset('Code expired. Create a new one.');
+      } else {
         void update(pair);
       }
     }, 1500);
@@ -97,41 +97,50 @@ export function PairingScreen({generation, mode, noFaceWarning, coordinator, onB
       return;
     }
     if (!coordinator.canPair) {
-      setNotice('Unable to connect to the Seyru server right now. Check your internet connection and retry.');
+      setNotice('Unable to reach the Seyru server right now. Check your internet connection.');
       return;
     }
     const native = (op: string, data: Record<string, unknown>) =>
       seyruBridge.pairDevice(op, JSON.stringify(data), generation);
-    const pair = new Pairing(coordinator.gateway, native, () => coordinator.issuePairRoute(mode, generation), mode);
+    const pair = new Pairing(
+      coordinator.gateway,
+      native,
+      () => coordinator.issuePairRoute(mode, generation),
+      mode,
+      {autoConfirm: true, defaultAlias: 'New contact'},
+    );
     active.current = pair;
     setBusy(true);
     setNotice('');
     try {
       if (inputMode === 'show_id') {
-        setScanLabel('Creating your 5-minute Seyru ID…');
+        setScanLabel('Creating your 30-minute ID & QR…');
         await pair.startWithNewShortId();
       } else if (inputMode === 'enter_id') {
-        const trimmed = (payloadText ?? idInput).trim();
-        if (!trimmed) {
-          throw Error('Enter a Seyru ID (e.g., SRY-7K4M9-P2X8Q) or paste a SEYRU2 invite link.');
+        const cleaned = extractInviteInput(payloadText ?? idInput);
+        if (!cleaned) {
+          throw Error('Enter a Seyru ID (like SRY-7K4M9-P2X8Q) or paste a SEYRU2 invite link.');
         }
-        setScanLabel('Verifying invite…');
-        if (isShortSeyruId(trimmed)) {
-          await pair.redeemShortId(trimmed);
+        setScanLabel('Adding contact…');
+        if (isShortSeyruId(cleaned)) {
+          await pair.redeemShortId(cleaned);
         } else {
-          await pair.start(trimmed);
+          await pair.start(cleaned);
         }
       } else {
         let ticket: string | undefined = payloadText;
         if (inputMode === 'camera' && !ticket) {
-          if (!(await seyruBridge.requestMediaPermission('camera'))) {
-            throw Error('Allow camera access in Settings to scan a code, or choose a QR image from your gallery.');
+          coordinator.qrPickerReturn = {until: Date.now() + 120000};
+          const allowed = await seyruBridge.requestMediaPermission('camera');
+          if (!allowed) {
+            coordinator.qrPickerReturn = null;
+            throw Error('Allow camera access in Settings, or pick a QR image from your gallery.');
           }
           if (active.current !== pair) {
+            coordinator.qrPickerReturn = null;
             return;
           }
           setScanLabel('Opening camera…');
-          coordinator.qrPickerReturn = {until: Date.now() + 120000};
           ticket = await native('scan', {});
           coordinator.qrPickerReturn = null;
           if (active.current !== pair) {
@@ -139,7 +148,7 @@ export function PairingScreen({generation, mode, noFaceWarning, coordinator, onB
           }
           setScanLabel('');
           if (!ticket) {
-            throw Error('No valid Seyru QR code found. Move closer, ensure good lighting, or pick a screenshot from your gallery.');
+            throw Error('No QR code scanned. Move closer in good light, or choose a screenshot from your gallery.');
           }
         } else if (inputMode === 'gallery' && !ticket) {
           setScanLabel('Opening gallery…');
@@ -151,42 +160,48 @@ export function PairingScreen({generation, mode, noFaceWarning, coordinator, onB
           }
           setScanLabel('');
           if (!ticket) {
-            throw Error('No valid Seyru QR code found in that image. Ask your contact to share a clear screenshot of their code.');
+            throw Error('No Seyru QR code found in that image.');
           }
         }
         await pair.start(ticket);
       }
-      if (pair === active.current) {
-        setNow(Date.now());
-        setView(pair.view);
-        setShowIdForm(false);
-        setScanLabel('');
-        setBusy(false);
+      if (pair !== active.current) {
+        return;
+      }
+      setNow(Date.now());
+      setView(pair.view);
+      setScanLabel('');
+      setBusy(false);
+      if (pair.view.step === 'complete') {
+        active.current = null;
+        await done.current().catch(() => setNotice('Contact added. Open your inbox to chat.'));
       }
     } catch (error) {
       coordinator.qrPickerReturn = null;
       if (pair === active.current) {
         const message = error instanceof Error ? error.message : '';
         if (/\(503\)/.test(message)) {
-          reset('Seyru server is restarting or temporarily unavailable. Wait a moment and try again.');
+          reset('Server is temporarily unavailable. Wait a moment and try again.');
         } else if (/\(404\)|\(410\)/.test(message)) {
-          reset('Seyru ID not found or expired. Ask your contact for a fresh 5-minute code.');
+          reset('Seyru ID not found or expired. Ask your contact for a fresh 30-minute code.');
+        } else if (/\(409\)/.test(message)) {
+          reset('That code was already used. Ask your contact for a new code.');
         } else if (/\(429\)/.test(message)) {
-          reset('Too many attempts. Wait 30 seconds before trying another Seyru ID.');
-        } else if (/\(401\)|\(403\)/.test(message)) {
-          reset('Could not verify this request. Please try a fresh code.');
+          reset('Too many attempts. Wait 30 seconds and try again.');
+        } else if (/PAIR_FAILED|Could not verify this invitation/i.test(message)) {
+          reset('Code rejected. Make sure both sides are using the mobile app (not web) and the same privacy mode.');
         } else {
           reset(
-            /^(Device verification|Allow camera|No valid|Choose the same|Invalid or expired|Enter a |Seyru ID)/.test(message)
+            /^(Device verification|Allow camera|No QR|No Seyru|Choose the same|Invalid or expired|Enter a |Seyru ID)/.test(message)
               ? message
-              : 'Could not connect. Check both phones and try a fresh code.',
+              : 'Could not connect. Check internet on both phones and try a fresh code.',
           );
         }
       }
     }
   }, [coordinator, generation, idInput, mode, reset]);
 
-  // Seamlessly claim a QR code decoded from the OS gallery picker if the app locked while picking.
+  // Seamlessly claim a QR code decoded from the OS gallery picker if the app paused while picking.
   useEffect(() => {
     if (claimedRef.current || !seyruBridge.isAvailable) {
       return;
@@ -200,7 +215,7 @@ export function PairingScreen({generation, mode, noFaceWarning, coordinator, onB
   }, [generation, startWith]);
 
   const shareText = (message: string) => {
-    void Share.share({ message }).catch(() => undefined);
+    void Share.share({message}).catch(() => undefined);
   };
 
   return (
@@ -210,89 +225,79 @@ export function PairingScreen({generation, mode, noFaceWarning, coordinator, onB
         {!!notice && <Banner message={notice} tone="info" onDismiss={() => setNotice('')} />}
         {view.step === 'start' && !busy && (
           <View style={styles.card}>
-            <Text style={styles.heading}>Pair securely</Text>
+            <Text style={styles.heading}>Quick add</Text>
             <Text style={styles.body}>
-              Use {mode} mode on both phones. Connect in person by QR, pick a QR screenshot, or share a one-time 5-minute Seyru ID.
+              One step — no extra approvals. Codes stay valid for 30 minutes.
             </Text>
             <Button
-              testID="pairing-show-qr-btn"
-              title="Show my QR code"
-              variant="primary"
-              onPress={() => void startWith('show')}
-            />
-            <Button
               testID="pairing-show-id-btn"
-              title="Share my Seyru ID"
-              variant="secondary"
+              title="Show my ID & QR code"
+              variant="primary"
               onPress={() => void startWith('show_id')}
             />
-            <Button
-              testID="pairing-scan-camera-btn"
-              title="Scan a QR code"
-              variant="secondary"
-              onPress={() => void startWith('camera')}
-            />
-            <Button
-              testID="pairing-scan-gallery-btn"
-              title="Choose QR from gallery"
-              variant="secondary"
-              onPress={() => void startWith('gallery')}
-            />
-            <Button
-              testID="pairing-enter-id-toggle"
-              title={showIdForm ? 'Hide Seyru ID input' : 'Add by Seyru ID'}
-              variant="ghost"
-              onPress={() => setShowIdForm((v) => !v)}
-            />
-            {showIdForm ? (
-              <View style={styles.idForm}>
-                <Text style={styles.note}>
-                  Enter a one-time Seyru ID (like SRY-7K4M9-P2X8Q) or paste a full SEYRU2 invite link.
-                </Text>
-                <TextInput
-                  testID="pairing-id-input"
-                  style={styles.input}
-                  accessibilityLabel="Seyru ID or invite link"
-                  autoCapitalize="characters"
-                  autoCorrect={false}
-                  autoComplete="off"
-                  value={idInput}
-                  placeholderTextColor={tokens.colors.muted}
-                  placeholder="SRY-XXXXX-XXXXX"
-                  onChangeText={setIdInput}
-                />
+            <View style={styles.row}>
+              <View style={styles.half}>
                 <Button
-                  testID="pairing-id-submit-btn"
-                  title="Connect with ID"
-                  variant="primary"
-                  disabled={!idInput.trim()}
-                  onPress={() => void startWith('enter_id')}
+                  testID="pairing-scan-camera-btn"
+                  title="Scan QR"
+                  variant="secondary"
+                  onPress={() => void startWith('camera')}
                 />
               </View>
-            ) : null}
+              <View style={styles.half}>
+                <Button
+                  testID="pairing-scan-gallery-btn"
+                  title="QR photo"
+                  variant="secondary"
+                  onPress={() => void startWith('gallery')}
+                />
+              </View>
+            </View>
+            <View style={styles.idForm}>
+              <Text style={styles.note}>Or paste their Seyru ID or invite message:</Text>
+              <TextInput
+                testID="pairing-id-input"
+                style={styles.input}
+                accessibilityLabel="Seyru ID or invite link"
+                autoCapitalize="characters"
+                autoCorrect={false}
+                autoComplete="off"
+                value={idInput}
+                placeholderTextColor={tokens.colors.muted}
+                placeholder="SRY-XXXXX-XXXXX"
+                onChangeText={setIdInput}
+              />
+              <Button
+                testID="pairing-id-submit-btn"
+                title="Add contact"
+                variant="primary"
+                disabled={!idInput.trim()}
+                onPress={() => void startWith('enter_id')}
+              />
+            </View>
             <Text style={styles.note}>
-              No phone number or directory is used. Both phones always verify a matching safety code before saving a contact.
+              Privacy mode: {mode}. Both phones should use the same mode.
             </Text>
           </View>
         )}
         {view.step === 'start' && busy && (
-          <Text style={styles.body}>{scanLabel || 'Connecting…'}</Text>
+          <View style={styles.card}>
+            <Text style={styles.body}>{scanLabel || 'Connecting…'}</Text>
+          </View>
         )}
         {view.step === 'waiting' && (
           <View style={styles.waitingCard}>
-            <Text style={styles.heading}>
-              {view.shortCode ? 'Share this one-time ID' : 'Scan on the other phone'}
-            </Text>
+            <Text style={styles.heading}>Share your ID or QR</Text>
             {view.shortCode ? (
               <View style={styles.shortCodeBox}>
-                <Text style={styles.shortCodeLabel}>SEYRU ID · SINGLE USE</Text>
+                <Text style={styles.shortCodeLabel}>SEYRU ID · 30 MIN · ONE STEP</Text>
                 <Text selectable style={styles.shortCodeValue}>{view.shortCode}</Text>
                 <Button
                   testID="pairing-share-id-btn"
                   compact
                   variant="primary"
-                  title="Share Seyru ID"
-                  onPress={() => shareText(`Add me on Seyru (one-time code, expires in 5 min): ${view.shortCode}`)}
+                  title="Share ID"
+                  onPress={() => shareText(`Add me on Seyru (valid 30 min): ${view.shortCode}`)}
                 />
               </View>
             ) : null}
@@ -309,45 +314,25 @@ export function PairingScreen({generation, mode, noFaceWarning, coordinator, onB
               compact
               variant="secondary"
               title="Share full invite link"
-              onPress={() => shareText(`Add me on Seyru (expires in 5 min):\n${view.ticket}`)}
+              onPress={() => shareText(`Add me on Seyru (valid 30 min):\n${view.ticket}`)}
             />
+            <Text style={styles.note}>
+              As soon as your friend enters this ID or scans the QR, the chat opens automatically on both phones.
+            </Text>
           </View>
         )}
-        {view.step === 'compare' && (
-          <>
-            <Text style={styles.heading}>Do the codes match?</Text>
-            <Text style={styles.body}>Check every group on both phones. If any differ, cancel.</Text>
-            <Text style={styles.code}>{view.code}</Text>
-            <TextInput
-              style={styles.input}
-              accessibilityLabel="Contact name"
-              maxLength={48}
-              value={alias}
-              autoCorrect={false}
-              placeholderTextColor={tokens.colors.muted}
-              placeholder="Name on this phone"
-              onChangeText={setAlias}
-            />
-            <Button
-              title="Codes match"
-              variant="primary"
-              disabled={busy || !alias.trim()}
-              onPress={() => {
-                if (active.current) {
-                  setBusy(true);
-                  void update(active.current, alias);
-                }
-              }}
-            />
-          </>
+        {view.step === 'approved' && (
+          <View style={styles.card}>
+            <Text style={styles.heading}>Finishing connection…</Text>
+            <Text style={styles.body}>Just a second while both phones save the chat.</Text>
+          </View>
         )}
-        {view.step === 'approved' && <Text style={styles.heading}>Waiting for their approval…</Text>}
-        {view.step === 'complete' && <Text style={styles.heading}>Contact added</Text>}
+        {view.step === 'complete' && <Text style={styles.heading}>Contact added!</Text>}
         {'until' in view && (
-          <Text style={styles.note}>Expires in {Math.max(0, Math.ceil((view.until - now) / 1000))} seconds</Text>
+          <Text style={styles.note}>Valid for {formatCountdown(view.until - now)}</Text>
         )}
         {(busy || view.step !== 'start') && view.step !== 'complete' && (
-          <Button variant="secondary" title="Cancel pairing" onPress={() => reset()} />
+          <Button variant="secondary" title="Cancel" onPress={() => reset()} />
         )}
       </ScrollView>
     </ScreenShell>
@@ -359,7 +344,9 @@ const styles = StyleSheet.create({
   scroll: {padding: 22, gap: 16},
   card: {backgroundColor: c.surface, borderRadius: tokens.radius.panel, padding: 18, gap: 12},
   waitingCard: {gap: 14},
-  idForm: {gap: 10, paddingTop: 4, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.raised},
+  row: {flexDirection: 'row', gap: 10},
+  half: {flex: 1},
+  idForm: {gap: 10, paddingTop: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: c.raised},
   shortCodeBox: {
     backgroundColor: c.mintSubtle,
     borderColor: c.mintBorder,
@@ -375,7 +362,6 @@ const styles = StyleSheet.create({
   body: {fontSize: 16, lineHeight: 24, color: c.text},
   note: {fontSize: 14, lineHeight: 21, color: c.muted},
   accent: {color: c.mint, fontWeight: '600'},
-  code: {fontSize: 22, letterSpacing: 1, lineHeight: 34, textAlign: 'center', color: c.mint},
   frame: {backgroundColor: '#fff', padding: 14, borderRadius: 18, alignSelf: 'center', width: '96%', maxWidth: 340},
   qr: {width: '100%', aspectRatio: 1},
   input: {backgroundColor: c.ink, borderWidth: 1, borderColor: c.raised, borderRadius: 12, padding: 14, color: c.text, fontSize: 17},

@@ -26,11 +26,12 @@ test('Standalone PWA crypto, Seyru ID derivation, and low-bandwidth SDP tuning w
   const api = ctx.__seyruWeb;
   assert.ok(api, 'Expected standalone PWA helpers exported');
 
-  // 1. Short Seyru ID normalization & derivation
+  // 1. Short Seyru ID normalization, lookalike tolerance (O->0, I/L->1), pasted message extraction & derivation
   const id = api.newShortId();
   assert.match(id, /^SRY-[0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5}$/);
   const core = api.normalizeShortId(id.toLowerCase().replace(/-/g, ' '));
   assert.equal(core.length, 10);
+  assert.equal(api.normalizeShortId('Add me on Seyru: sry o1l23-p2x8q'), '01123P2X8Q');
   const derived = await api.deriveFromShortCode(core);
   assert.equal(derived.codeDigest.length, 64);
   assert.equal(derived.digest.length, 64);

@@ -97,30 +97,34 @@
     <button class="outline sm" data-close="dlg-pair">Close</button>
   </div>
   <div id="pair-start" class="stack">
-    <p class="tiny">Works independently from any phone. Both sides verify a matching safety code before saving.</p>
-    <button id="btn-pair-create" class="primary">Create one-time Seyru ID & QR</button>
-    <div class="divider">or enter their ID / invite link</div>
+    <p class="tiny">One step — no extra approvals. Works independently in any browser for 30 minutes.</p>
+    <button id="btn-pair-create" class="primary">Show my ID & QR code</button>
+    <div class="divider">or paste their ID / invite message</div>
     <input id="pair-input" placeholder="SRY-XXXXX-XXXXX or SEYRU2.…" autocomplete="off" autocapitalize="characters">
-    <button id="btn-pair-redeem" class="outline">Connect with ID</button>
+    <div class="btn-row">
+      <button id="btn-pair-redeem" class="primary">Add contact</button>
+      <input id="pair-qr-file" type="file" accept="image/*" hidden>
+      <button id="btn-pair-qr-file" class="outline">QR photo</button>
+    </div>
     <p id="pair-status" class="status-msg"></p>
   </div>
   <div id="pair-waiting" class="stack" hidden>
     <div class="code-box">
-      <span class="tiny">ONE-TIME SEYRU ID (5 MIN)</span>
+      <span class="tiny">ONE-TIME SEYRU ID · 30 MIN · ONE STEP</span>
       <strong id="pair-short-code"></strong>
       <button id="btn-copy-id" class="outline sm">Copy ID</button>
     </div>
     <canvas id="pair-qr" width="240" height="240" aria-label="Invite QR code"></canvas>
     <button id="btn-copy-link" class="outline sm">Copy full invite link</button>
-    <p class="tiny" id="pair-timer">Waiting for contact to connect…</p>
+    <p class="tiny" id="pair-timer">Valid for 30:00 — chat opens automatically when your friend adds you.</p>
   </div>
   <div id="pair-compare" class="stack" hidden>
-    <p class="tiny">Confirm this exact safety code matches on your contact's screen:</p>
-    <strong id="pair-safety" class="safety-code"></strong>
-    <input id="pair-alias" placeholder="Name for this contact" maxlength="48" autocomplete="off">
-    <button id="btn-pair-confirm" class="primary">Codes match — Add contact</button>
+    <p class="tiny">Finishing connection — chat will open automatically in a moment…</p>
+    <strong id="pair-safety" class="safety-code" hidden></strong>
+    <input id="pair-alias" placeholder="Name for this contact (optional)" maxlength="48" autocomplete="off" hidden>
+    <button id="btn-pair-confirm" class="primary" hidden>Add contact</button>
   </div>
-  <button id="btn-pair-cancel" class="danger-ghost sm" hidden>Cancel pairing</button>
+  <button id="btn-pair-cancel" class="danger-ghost sm" hidden>Cancel</button>
 </dialog>
 
 <dialog id="dlg-profile" class="sheet">

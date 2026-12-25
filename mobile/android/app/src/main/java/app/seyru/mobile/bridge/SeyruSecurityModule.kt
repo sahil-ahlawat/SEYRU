@@ -935,8 +935,12 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
                     return
                 }
                 "deriveId" -> {
-                    val rawInput = p.getString("code").uppercase().replace(Regex("[^0-9A-Z]"), "")
-                    val core = if (rawInput.startsWith("SRY") && rawInput.length == 13) rawInput.substring(3) else rawInput
+                    val sanitized = p.getString("code").uppercase()
+                        .replace('O', '0')
+                        .replace('I', '1')
+                        .replace('L', '1')
+                        .replace(Regex("[^0-9A-Z]"), "")
+                    val core = if (sanitized.startsWith("SRY") && sanitized.length == 13) sanitized.substring(3) else sanitized
                     require(core.length == 10 && core.all { it in "0123456789ABCDEFGHJKMNPQRSTVWXYZ" })
                     val formatted = "SRY-${core.substring(0, 5)}-${core.substring(5, 10)}"
                     fun shaBytes(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8))

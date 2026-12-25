@@ -179,11 +179,11 @@ describe('Visual & accessibility invariants across all screens (T11, P01-P10)', 
       );
     });
     const json = JSON.stringify(tree.toJSON());
-    expect(json).toContain('Show my QR code');
-    expect(json).toContain('Share my Seyru ID');
-    expect(json).toContain('Scan a QR code');
-    expect(json).toContain('Choose QR from gallery');
-    expect(json).toContain('Add by Seyru ID');
+    expect(json).toContain('Show my ID & QR code');
+    expect(json).toContain('Scan QR');
+    expect(json).toContain('QR photo');
+    expect(json).toContain('Add contact');
+    expect(json).toContain('30 minutes');
     renderer.act(() => { tree.unmount(); });
 
     let callTree!: renderer.ReactTestRenderer;

@@ -436,8 +436,8 @@ func (s *Server) handleLookupInvite(w http.ResponseWriter, r *http.Request) {
 	}
 	ip := s.clientIP(r)
 	now := time.Now().UTC()
-	// Strict brute-force limit on short Seyru ID lookups: 10 attempts/min/IP.
-	allowed, err := s.store.CheckRateLimit(r.Context(), "invite_lookup:"+ip, 10, 10.0/60.0, now)
+	// Rate-limit brute-force lookups on short Seyru IDs while allowing normal retries/NAT users: 60 attempts/min/IP.
+	allowed, err := s.store.CheckRateLimit(r.Context(), "invite_lookup:"+ip, 60, 1.0, now)
 	if err != nil || !allowed {
 		w.Header().Set("Retry-After", "30")
 		writeErr(w, http.StatusTooManyRequests, "rate_limited")

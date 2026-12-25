@@ -65,8 +65,7 @@ jobs:
       - name: Compute APK checksum
         run: |
           mkdir -p dist-android
-          cp mobile/android/app/build/outputs/apk/debug/*.apk dist-android/
-          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk dist-android/seyru-tester.apk || true
+          mv mobile/android/app/build/outputs/apk/debug/app-debug.apk dist-android/seyru-tester.apk
           sha256sum dist-android/*.apk > dist-android/SHA256SUMS.txt
           cat dist-android/SHA256SUMS.txt
 

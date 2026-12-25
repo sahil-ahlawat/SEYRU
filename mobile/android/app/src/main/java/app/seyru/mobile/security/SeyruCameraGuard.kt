@@ -1,7 +1,6 @@
 package app.seyru.mobile.security
 
 import android.app.Activity
-import android.app.Dialog
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -17,7 +16,6 @@ import android.util.Size
 import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowManager
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -71,7 +69,7 @@ class SeyruCameraGuard(
 
     @Volatile private var onCode: ((String) -> Unit)? = null
     @Volatile private var scanOnly = false
-    private var scannerDialog: Dialog? = null
+    private var scannerOverlay: View? = null
     private val main = Handler(Looper.getMainLooper())
     private var timeoutRunnable: Runnable? = null
 
@@ -126,8 +124,10 @@ class SeyruCameraGuard(
         val cb = onCode
         onCode = null
         main.post {
-            runCatching { scannerDialog?.dismiss() }
-            scannerDialog = null
+            scannerOverlay?.let { overlay ->
+                runCatching { (overlay.parent as? ViewGroup)?.removeView(overlay) }
+            }
+            scannerOverlay = null
         }
         if (scanOnly) {
             activeGeneration = -1L
@@ -151,14 +151,22 @@ class SeyruCameraGuard(
         previewView: PreviewView,
         onPickGallery: (() -> Unit)?,
         onCancel: () -> Unit,
-    ): Dialog {
-        val dialog = Dialog(activity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
-        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        dialog.setCancelable(true)
-        dialog.setOnCancelListener { onCancel() }
-
+    ): View {
         val root = FrameLayout(activity).apply {
             setBackgroundColor(Color.parseColor("#071719"))
+            isClickable = true
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setOnKeyListener { _, keyCode, event ->
+                if (keyCode == android.view.KeyEvent.KEYCODE_BACK &&
+                    event.action == android.view.KeyEvent.ACTION_UP
+                ) {
+                    onCancel()
+                    true
+                } else {
+                    false
+                }
+            }
         }
 
         previewView.scaleType = PreviewView.ScaleType.FILL_CENTER
@@ -278,8 +286,7 @@ class SeyruCameraGuard(
             ),
         )
 
-        dialog.setContentView(root)
-        return dialog
+        return root
     }
 
     private fun startWithOptionalPreview(
@@ -300,14 +307,28 @@ class SeyruCameraGuard(
                 if (onCode !== callback || hostActivity.isFinishing || hostActivity.isDestroyed) {
                     return@post
                 }
-                val dialog = buildScannerOverlay(
+                // Mount directly inside MainActivity's content ViewGroup instead of opening a
+                // separate Dialog window so Android never fires onWindowFocusChanged(false) /
+                // AppState 'blur' that would lock the app and kill the camera before frame 1.
+                val hostRoot = hostActivity.findViewById<ViewGroup>(android.R.id.content) ?: return@post
+                scannerOverlay?.let { prev ->
+                    runCatching { (prev.parent as? ViewGroup)?.removeView(prev) }
+                }
+                val overlay = buildScannerOverlay(
                     activity = hostActivity,
                     previewView = previewView,
                     onPickGallery = onPickGallery,
                     onCancel = { endScan("") },
                 )
-                scannerDialog = dialog
-                runCatching { dialog.show() }
+                scannerOverlay = overlay
+                hostRoot.addView(
+                    overlay,
+                    FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                    ),
+                )
+                overlay.requestFocus()
             }
         }
 

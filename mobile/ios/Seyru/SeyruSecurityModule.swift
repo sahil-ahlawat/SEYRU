@@ -752,7 +752,12 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                 return
             }
             if op == "deriveId" {
-                let raw = (p["code"] as? String ?? "").uppercased().filter { $0.isASCII && ($0.isNumber || $0.isLetter) }
+                let raw = (p["code"] as? String ?? "")
+                    .uppercased()
+                    .replacingOccurrences(of: "O", with: "0")
+                    .replacingOccurrences(of: "I", with: "1")
+                    .replacingOccurrences(of: "L", with: "1")
+                    .filter { $0.isASCII && ($0.isNumber || $0.isLetter) }
                 let core = raw.hasPrefix("SRY") && raw.count == 13 ? String(raw.dropFirst(3)) : raw
                 let allowed = Set("0123456789ABCDEFGHJKMNPQRSTVWXYZ")
                 guard core.count == 10, core.allSatisfy({ allowed.contains($0) }) else { throw invalid }

@@ -133,3 +133,57 @@ test('normalizes Seyru IDs and completes short-code pairing with mutual confirma
   await bob.poll();
   check(finished.join(',') === [a, b].join(','));
 });
+
+test('supports 30-minute invites, lookalike chars, pasted messages, and 1-step autoConfirm', async () => {
+  check(normalizeSeyruId('Add me on Seyru (valid 30 min): sry o1l23 p2x8q') === 'SRY-01123-P2X8Q');
+  check(isShortSeyruId('o1l23-p2x8q') === true);
+  check(parseTicket(['SEYRU2', inviteId, secret, key, 'standard', 1000 + 29 * 60 * 1000].join('.'), 'standard', 1000).invite === inviteId);
+
+  const finished: string[] = [];
+  const state = {
+    inviteId,
+    creatorConfirmed: false,
+    redeemerConfirmed: false,
+    status: 'pending',
+    redeemerBundleEnc: 'sealed-b',
+    redeemerRouteId: b,
+  };
+  const api = {
+    async createInvite() {
+      return {inviteId, expiresAtUtc: new Date(Date.now() + 30 * 60 * 1000).toISOString()};
+    },
+    async lookupInviteByCode() {
+      return {inviteId, expiresAtUtc: new Date(Date.now() + 30 * 60 * 1000).toISOString()};
+    },
+    async redeemInvite() {
+      state.status = 'redeemed';
+      return {inviteId, creatorRouteId: a, creatorBundleEnc: 'sealed-a', status: state.status};
+    },
+    async checkInvite() { return {...state}; },
+    async confirmInvite(_read: string, _id: string, route: string) {
+      if (route === a) { state.creatorConfirmed = true; } else { state.redeemerConfirmed = true; }
+      if (state.creatorConfirmed && state.redeemerConfirmed) { state.status = 'confirmed'; }
+      return {...state};
+    },
+    async cancelInvite() { state.status = 'cancelled'; return {cancelled: true}; },
+  };
+  const phone = (routeId: string) => new Pairing(api, async (op) => {
+    if (op === 'newId') { return 'SRY-7K4M9-P2X8Q'; }
+    if (op === 'deriveId') {
+      return JSON.stringify({code: 'SRY-7K4M9-P2X8Q', key, secret, digest: 'd'.repeat(64), codeDigest: 'e'.repeat(64)});
+    }
+    if (op === 'pack') { return JSON.stringify({key, secret, digest: 'd'.repeat(64), sealed: 'sealed-' + routeId[0]}); }
+    if (op === 'qr') { return 'image'; }
+    if (op === 'finish') { finished.push(routeId); }
+    return 'A1B2 C3D4';
+  }, async () => ({routeId, readCapability: routeId + '1'.repeat(11), writeCapability: routeId + '2'.repeat(11)}), 'standard', {autoConfirm: true});
+
+  const alice = phone(a);
+  const bob = phone(b);
+  await alice.startWithNewShortId();
+  await bob.redeemShortId('Add me on Seyru (valid 30 min): SRY-7K4M9-P2X8Q');
+  await alice.poll(); // auto-confirms & finishes immediately on creator
+  await bob.poll();   // finishes immediately on redeemer
+  check(finished.join(',') === [a, b].join(','));
+  check(alice.view.step === 'complete' && bob.view.step === 'complete');
+});

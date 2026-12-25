@@ -147,6 +147,14 @@ export function App(): React.JSX.Element {
       if (next === 'active') {
         setResume((n) => n + 1);
       } else if (next === 'background' || guardRef.current.state === 'VISIBLE') {
+        const nowMs = Date.now();
+        const pickerActive =
+          (syncRef.current?.qrPickerReturn && syncRef.current.qrPickerReturn.until > nowMs) ||
+          (syncRef.current?.pickerReturn && syncRef.current.pickerReturn.until > nowMs) ||
+          (syncRef.current?.profilePickerReturn && syncRef.current.profilePickerReturn.until > nowMs);
+        if (next === 'inactive' && pickerActive) {
+          return;
+        }
         void lockNow('background');
       }
     });
@@ -154,6 +162,14 @@ export function App(): React.JSX.Element {
     const blurSub =
       Platform.OS === 'android'
         ? AppState.addEventListener('blur', () => {
+            const nowMs = Date.now();
+            const pickerActive =
+              (syncRef.current?.qrPickerReturn && syncRef.current.qrPickerReturn.until > nowMs) ||
+              (syncRef.current?.pickerReturn && syncRef.current.pickerReturn.until > nowMs) ||
+              (syncRef.current?.profilePickerReturn && syncRef.current.profilePickerReturn.until > nowMs);
+            if (pickerActive) {
+              return;
+            }
             if (guardRef.current.state === 'VISIBLE') void lockNow('focus_lost');
           })
         : null;

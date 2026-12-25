@@ -95,7 +95,7 @@ func LoadFromEnv() Config {
 		MaxBlobBytes:            25 * 1024 * 1024,
 		DefaultRouteQuota:       64 * 1024 * 1024,
 		UnreadTTL:               24 * time.Hour,
-		InviteTTL:               5 * time.Minute,
+		InviteTTL:               30 * time.Minute,
 		InactivityTTL:           30 * 24 * time.Hour,
 		ReportTTL:               90 * 24 * time.Hour,
 		TLSCertFile:             os.Getenv("SEYRU_TLS_CERT"),

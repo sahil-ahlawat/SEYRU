@@ -20,15 +20,43 @@ export type PairView =
 
 const id = /^[a-f0-9]{32}$/;
 const token = /^[A-Za-z0-9_-]{43}$/;
-const ttl = 300000;
+export const INVITE_TTL_MS = 30 * 60 * 1000;
+const ttl = INVITE_TTL_MS;
 const CROCKFORD = /^[0-9A-HJKMNP-TV-Z]{10}$/;
 
+function sanitizeCodeChars(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/O/g, '0')
+    .replace(/[IL]/g, '1')
+    .replace(/[^0-9A-Z]/g, '');
+}
+
 /**
- * Normalizes a human-friendly Seyru ID (e.g., "sry 7k4m9 p2x8q" -> "SRY-7K4M9-P2X8Q").
- * Uses Crockford Base32 (excludes I, L, O, U) to prevent misreading over calls or text.
+ * Extracts a Seyru invite link (SEYRU2....) or short ID (SRY-XXXXX-XXXXX) from
+ * arbitrary pasted text (e.g. a full shared WhatsApp/SMS message).
+ */
+export function extractInviteInput(input: string): string {
+  const trimmed = input.trim();
+  const ticketMatch = trimmed.match(/SEYRU2\.[A-Za-z0-9._-]+/);
+  if (ticketMatch) {
+    return ticketMatch[0];
+  }
+  const idMatch = trimmed.match(/SRY[\s-]?[0-9A-Za-z]{5}[\s-]?[0-9A-Za-z]{5}/i);
+  if (idMatch) {
+    return idMatch[0];
+  }
+  return trimmed;
+}
+
+/**
+ * Normalizes a human-friendly Seyru ID (e.g., "sry o1l23 p2x8q" -> "SRY-01123-P2X8Q").
+ * Uses Crockford Base32 and tolerates common lookalikes (O->0, I/L->1).
  */
 export function normalizeSeyruId(input: string): string {
-  const cleaned = input.trim().toUpperCase().replace(/[^0-9A-Z]/g, '');
+  const extracted = extractInviteInput(input);
+  const cleaned = sanitizeCodeChars(extracted);
   const core = cleaned.startsWith('SRY') && cleaned.length === 13 ? cleaned.slice(3) : cleaned;
   if (!CROCKFORD.test(core)) {
     throw Error('Enter a valid Seyru ID (e.g., SRY-7K4M9-P2X8Q) or a full SEYRU2 invite link.');
@@ -37,7 +65,11 @@ export function normalizeSeyruId(input: string): string {
 }
 
 export function isShortSeyruId(input: string): boolean {
-  const cleaned = input.trim().toUpperCase().replace(/[^0-9A-Z]/g, '');
+  const extracted = extractInviteInput(input);
+  if (extracted.startsWith('SEYRU2.')) {
+    return false;
+  }
+  const cleaned = sanitizeCodeChars(extracted);
   const core = cleaned.startsWith('SRY') && cleaned.length === 13 ? cleaned.slice(3) : cleaned;
   return CROCKFORD.test(core);
 }
@@ -84,13 +116,23 @@ export class Pairing {
   private native: Native;
   private issue: () => Promise<Local>;
   private mode: ProtectionMode;
+  private autoConfirm: boolean;
+  private defaultAlias: string;
   view: PairView = { step: 'start' };
 
-  constructor(api: Transport, native: Native, issue: () => Promise<Local>, mode: ProtectionMode) {
+  constructor(
+    api: Transport,
+    native: Native,
+    issue: () => Promise<Local>,
+    mode: ProtectionMode,
+    options?: { autoConfirm?: boolean; defaultAlias?: string },
+  ) {
     this.api = api;
     this.native = native;
     this.issue = issue;
     this.mode = mode;
+    this.autoConfirm = options?.autoConfirm === true;
+    this.defaultAlias = options?.defaultAlias?.trim() || 'New contact';
   }
 
   private check() {
@@ -141,7 +183,7 @@ export class Pairing {
     return route;
   }
 
-  /** Creates a single-use 5-minute Seyru ID invite (SRY-XXXXX-XXXXX) with zero-knowledge server digest. */
+  /** Creates a single-use 30-minute Seyru ID invite (SRY-XXXXX-XXXXX) with zero-knowledge server digest. */
   async startWithNewShortId() {
     await this.exclusive(async () => {
       if (this.local) {
@@ -223,7 +265,7 @@ export class Pairing {
       if (this.local) {
         throw Error('Start again.');
       }
-      const scan = ticket === undefined ? null : parseTicket(ticket, this.mode);
+      const scan = ticket === undefined ? null : parseTicket(extractInviteInput(ticket), this.mode);
       this.role = scan ? 'redeemer' : 'creator';
       if (scan) {
         this.until = scan.until;
@@ -289,6 +331,25 @@ export class Pairing {
     this.check();
     if (!code) {
       throw Error('Invalid code.');
+    }
+    if (this.autoConfirm) {
+      this.alias = this.defaultAlias;
+      const conf = await this.api.confirmInvite(this.local!.readCapability, this.invite, this.local!.routeId);
+      this.check();
+      this.view = { step: 'approved', until: this.until };
+      if (conf.status === 'confirmed' && conf.creatorConfirmed === true && conf.redeemerConfirmed === true) {
+        await this.native('finish', {
+          ...this.args(),
+          alias: this.alias,
+          read: this.local!.readCapability,
+          write: this.local!.writeCapability,
+        });
+        this.check();
+        this.view = { step: 'complete', route: this.local!.routeId };
+        this.packed = undefined;
+        this.local = undefined;
+      }
+      return;
     }
     this.view = { step: 'compare', code, until: this.until };
   }

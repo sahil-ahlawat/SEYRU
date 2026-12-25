@@ -140,11 +140,29 @@
     return `SRY-${chars.slice(0, 5)}-${chars.slice(5, 10)}`;
   }
 
+  function extractInviteInput(input) {
+    const trimmed = String(input || '').trim();
+    const ticketMatch = trimmed.match(/SEYRU2\.[A-Za-z0-9._-]+/);
+    if (ticketMatch) return ticketMatch[0];
+    const idMatch = trimmed.match(/SRY[\s-]?[0-9A-Za-z]{5}[\s-]?[0-9A-Za-z]{5}/i);
+    if (idMatch) return idMatch[0];
+    return trimmed;
+  }
+
   function normalizeShortId(input) {
-    const cleaned = String(input || '').toUpperCase().replace(/[^0-9A-Z]/g, '');
+    const extracted = extractInviteInput(input);
+    if (extracted.startsWith('SEYRU2.')) return null;
+    const cleaned = extracted.toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/[^0-9A-Z]/g, '');
     const core = cleaned.startsWith('SRY') && cleaned.length === 13 ? cleaned.slice(3) : cleaned;
     if (!/^[0-9A-HJKMNP-TV-Z]{10}$/.test(core)) return null;
     return core;
+  }
+
+  function formatCountdown(ms) {
+    const totalSec = Math.max(0, Math.ceil(ms / 1000));
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
   }
 
   async function deriveFromShortCode(core) {
@@ -526,14 +544,42 @@
       $('btn-pair-cancel').hidden = false;
       $('pair-short-code').textContent = derived.code;
       drawQr($('pair-qr'), ticket);
+      if ($('pair-timer')) $('pair-timer').textContent = `Valid for ${formatCountdown(until - Date.now())} — chat opens automatically when your friend adds you.`;
       pairTimer = setInterval(pollPair, 1500);
     } catch { resetPairModal('Could not create invite. Check your connection.'); }
   }
 
-  async function startRedeemInvite() {
-    const raw = $('pair-input').value.trim();
+  async function finalizePair(ps) {
+    if (!ps || ps.done) return;
+    const shared = await deriveSharedKey(ps.ecdh.privJwk, ps.peerBundle.pubB64, ps.inviteId);
+    state.contacts.push({
+      routeId: ps.route.routeId,
+      readCapability: ps.route.readCapability,
+      writeCapability: ps.route.writeCapability,
+      peerRouteId: ps.peerBundle.routeId,
+      peerWriteCap: ps.peerBundle.writeCap,
+      sharedKeyB64: b64(shared),
+      alias: ps.alias || 'New contact',
+      peerName: '',
+      peerPhoto: '',
+      afterSeq: 0,
+      messages: [],
+    });
+    ps.done = true;
+    clearInterval(pairTimer);
+    activeRoute = ps.route.routeId;
+    saveState();
+    $('dlg-pair').close();
+    toast('Contact added!');
+    connectMux();
+    renderApp();
+    await broadcastProfile();
+  }
+
+  async function startRedeemInvite(rawOverride) {
+    const raw = extractInviteInput(typeof rawOverride === 'string' ? rawOverride : $('pair-input').value);
     if (!raw) { $('pair-status').textContent = 'Enter a Seyru ID or SEYRU2 invite link.'; return; }
-    $('pair-status').textContent = 'Connecting…';
+    $('pair-status').textContent = 'Adding contact…';
     try {
       let inviteId, key, secret, mode = state.mode || 'standard', until;
       const core = normalizeShortId(raw);
@@ -567,60 +613,77 @@
         body: { inviteId, inviteSecret: secret, redeemerRouteId: route.routeId, redeemerBundleEnc: sealed },
       });
       const peerBundle = await openJson(key, reply.creatorBundleEnc);
+      if (!peerBundle || !peerBundle.pubB64) throw new Error('Cross-platform code');
       const safety = await computeSafetyCode(inviteId, 'redeemer', sealed, reply.creatorBundleEnc);
       pairSession = {
         role: 'redeemer', route, ecdh, key, sealed, inviteId, until,
-        peerSealed: reply.creatorBundleEnc, peerBundle, safety, done: false,
+        peerSealed: reply.creatorBundleEnc, peerBundle, safety,
+        alias: 'New contact', approved: true, done: false,
       };
       $('pair-start').hidden = true;
       $('pair-compare').hidden = false;
       $('btn-pair-cancel').hidden = false;
-      $('pair-safety').textContent = safety;
-    } catch { resetPairModal('Invite not found, invalid, or expired. Ask for a fresh code.'); }
+      const conf = await api(`/v1/invites/${inviteId}/confirm`, {
+        method: 'POST',
+        bearer: route.readCapability,
+        body: { routeId: route.routeId },
+      });
+      if (conf.status === 'confirmed' && conf.creatorConfirmed && conf.redeemerConfirmed) {
+        await finalizePair(pairSession);
+        return;
+      }
+      pairTimer = setInterval(pollPair, 1500);
+    } catch (err) {
+      const m = err && err.message ? err.message : '';
+      if (m.includes('404') || m.includes('410')) {
+        resetPairModal('Seyru ID not found or expired. Ask your friend for a fresh 30-minute code.');
+      } else if (m.includes('409')) {
+        resetPairModal('That code was already used. Ask your friend for a new code.');
+      } else if (m.includes('429')) {
+        resetPairModal('Too many attempts. Wait 30 seconds and try again.');
+      } else if (m.includes('Cross-platform') || err?.name === 'OperationError') {
+        resetPairModal('This code came from the mobile app. Use web-to-web or mobile-to-mobile codes for now.');
+      } else {
+        resetPairModal('Could not add contact. Check the ID and try again.');
+      }
+    }
   }
 
   async function pollPair() {
     if (!pairSession || pairSession.done) return;
-    if (Date.now() >= pairSession.until) { resetPairModal('Invite expired.'); return; }
+    const remaining = pairSession.until - Date.now();
+    if (remaining <= 0) { resetPairModal('Invite expired.'); return; }
+    if (pairSession.role === 'creator' && $('pair-timer')) {
+      $('pair-timer').textContent = `Valid for ${formatCountdown(remaining)} — chat opens automatically when your friend adds you.`;
+    }
     try {
       const st = await api(`/v1/invites/${pairSession.inviteId}/status`, {
         method: 'POST',
         bearer: pairSession.route.readCapability,
         body: { routeId: pairSession.route.routeId },
       });
-      if (pairSession.role === 'creator' && st.status === 'redeemed' && !pairSession.peerBundle) {
+      if (pairSession.role === 'creator' && (st.status === 'redeemed' || st.status === 'confirmed') && !pairSession.peerBundle) {
         const peerBundle = await openJson(pairSession.derived.key, st.redeemerBundleEnc);
         const safety = await computeSafetyCode(pairSession.inviteId, 'creator', pairSession.sealed, st.redeemerBundleEnc);
         pairSession.peerSealed = st.redeemerBundleEnc;
         pairSession.peerBundle = peerBundle;
         pairSession.safety = safety;
+        pairSession.alias = 'New contact';
+        pairSession.approved = true;
         $('pair-waiting').hidden = true;
         $('pair-compare').hidden = false;
-        $('pair-safety').textContent = safety;
+        const conf = await api(`/v1/invites/${pairSession.inviteId}/confirm`, {
+          method: 'POST',
+          bearer: pairSession.route.readCapability,
+          body: { routeId: pairSession.route.routeId },
+        });
+        if (conf.status === 'confirmed' && conf.creatorConfirmed && conf.redeemerConfirmed) {
+          await finalizePair(pairSession);
+          return;
+        }
       }
       if (pairSession.approved && st.status === 'confirmed' && st.creatorConfirmed && st.redeemerConfirmed) {
-        const shared = await deriveSharedKey(pairSession.ecdh.privJwk, pairSession.peerBundle.pubB64, pairSession.inviteId);
-        state.contacts.push({
-          routeId: pairSession.route.routeId,
-          readCapability: pairSession.route.readCapability,
-          writeCapability: pairSession.route.writeCapability,
-          peerRouteId: pairSession.peerBundle.routeId,
-          peerWriteCap: pairSession.peerBundle.writeCap,
-          sharedKeyB64: b64(shared),
-          alias: pairSession.alias || 'Contact',
-          peerName: '',
-          peerPhoto: '',
-          afterSeq: 0,
-          messages: [],
-        });
-        pairSession.done = true;
-        clearInterval(pairTimer);
-        saveState();
-        $('dlg-pair').close();
-        toast('Contact added!');
-        connectMux();
-        renderApp();
-        await broadcastProfile();
+        await finalizePair(pairSession);
       }
     } catch {}
   }
@@ -838,7 +901,31 @@
 
     $('btn-add-contact').onclick = () => { resetPairModal(); $('dlg-pair').showModal(); };
     $('btn-pair-create').onclick = startCreateInvite;
-    $('btn-pair-redeem').onclick = startRedeemInvite;
+    $('btn-pair-redeem').onclick = () => startRedeemInvite();
+    $('btn-pair-qr-file').onclick = () => $('pair-qr-file').click();
+    $('pair-qr-file').onchange = async () => {
+      const file = $('pair-qr-file').files?.[0];
+      $('pair-qr-file').value = '';
+      if (!file) return;
+      if (typeof BarcodeDetector === 'undefined') {
+        $('pair-status').textContent = 'QR photo scanning is unavailable in this browser — paste the Seyru ID instead.';
+        return;
+      }
+      try {
+        const bmp = await createImageBitmap(file);
+        const det = new BarcodeDetector({ formats: ['qr_code'] });
+        const codes = await det.detect(bmp);
+        bmp.close?.();
+        const found = codes.find((c) => c.rawValue && c.rawValue.includes('SEYRU2.'));
+        if (!found) {
+          $('pair-status').textContent = 'No Seyru QR code found in that image.';
+          return;
+        }
+        await startRedeemInvite(found.rawValue);
+      } catch {
+        $('pair-status').textContent = 'Could not read QR photo — paste the Seyru ID instead.';
+      }
+    };
     $('btn-pair-confirm').onclick = confirmPair;
     $('btn-pair-cancel').onclick = () => resetPairModal('Pairing cancelled.');
     $('btn-copy-id').onclick = () => navigator.clipboard?.writeText($('pair-short-code').textContent).then(() => toast('Seyru ID copied'));

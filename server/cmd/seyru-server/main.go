@@ -57,6 +57,10 @@ func main() {
 		logger.Error("failed_apply_migration_4", "err", err.Error())
 		os.Exit(1)
 	}
+	if err := st.ApplyMigrationSQL(context.Background(), 5, migrations.IdentityHandlesUpSQL); err != nil {
+		logger.Error("failed_apply_migration_5", "err", err.Error())
+		os.Exit(1)
+	}
 
 	blobStore, err := blob.NewLocalBlobStore(cfg.BlobDir)
 	if err != nil {

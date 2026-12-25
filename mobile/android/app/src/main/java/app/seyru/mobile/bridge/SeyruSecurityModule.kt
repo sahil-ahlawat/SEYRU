@@ -882,7 +882,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
     )
 
     private fun pairingQR(text: String): String {
-        require(text.length in 100..200)
+        require(text.length in 16..220)
         val matrix = com.google.zxing.qrcode.QRCodeWriter().encode(text, com.google.zxing.BarcodeFormat.QR_CODE, 600, 600)
         val bitmap = android.graphics.Bitmap.createBitmap(600, 600, android.graphics.Bitmap.Config.ARGB_8888)
         val pixels = IntArray(600 * 600) { if (matrix[it % 600, it / 600]) -16777216 else -1 }
@@ -912,6 +912,51 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
+    private fun loadOrCreatePermanentId(master: ByteArray): JSONObject {
+        val raw = database.getUnsealedSignalState(master, "my_permanent_id_v1")
+        if (raw != null) {
+            return JSONObject(String(raw, Charsets.UTF_8))
+        }
+        val code = SeyruCrossPair.newPermanentCode()
+        val core = SeyruCrossPair.normalizeCodeCore(code)
+        val kp = SeyruCrossPair.generateKeyPair()
+        val ownerSecret = SeyruCrossPair.randomOwnerSecret()
+        val obj = JSONObject()
+            .put("code", code)
+            .put("core", core)
+            .put("pubB64", kp.pubB64)
+            .put("privB64", kp.privPkcs8B64)
+            .put("ownerSecret", ownerSecret)
+        database.putSealedSignalState(master, "my_permanent_id_v1", obj.toString().toByteArray(Charsets.UTF_8))
+        return obj
+    }
+
+    private fun savePermanentId(master: ByteArray, obj: JSONObject) {
+        database.putSealedSignalState(master, "my_permanent_id_v1", obj.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    private fun loadCrossPairKey(master: ByteArray, routeId: String): ByteArray? {
+        val raw = database.getUnsealedSignalState(master, "xpair_key_v1:$routeId") ?: return null
+        return Base64.getDecoder().decode(String(raw, Charsets.UTF_8))
+    }
+
+    private fun saveCrossPairKey(master: ByteArray, routeId: String, key32: ByteArray) {
+        database.putSealedSignalState(
+            master,
+            "xpair_key_v1:$routeId",
+            Base64.getEncoder().encodeToString(key32).toByteArray(Charsets.UTF_8),
+        )
+    }
+
+    private fun lookupCrossPairRouteByPub(master: ByteArray, pubB64: String): String? {
+        val raw = database.getUnsealedSignalState(master, "xpair_pub_v1:$pubB64") ?: return null
+        return String(raw, Charsets.UTF_8)
+    }
+
+    private fun mapCrossPairPubToRoute(master: ByteArray, pubB64: String, routeId: String) {
+        database.putSealedSignalState(master, "xpair_pub_v1:$pubB64", routeId.toByteArray(Charsets.UTF_8))
+    }
+
     @ReactMethod
     fun pairDevice(op: String, payload: String, generation: Double, promise: Promise) {
         val master = requireUnlockedMasterKey(generation, promise) ?: return
@@ -922,6 +967,132 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             fun fresh() = encoder.encodeToString(ByteArray(32).also { SecureRandom().nextBytes(it) })
             fun hash(s: String) = MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
             when (op) {
+                "xp_get" -> {
+                    val me = loadOrCreatePermanentId(master)
+                    val core = me.getString("core")
+                    val out = JSONObject()
+                        .put("code", me.getString("code"))
+                        .put("codeDigestHex", SeyruCrossPair.handleCodeDigestHex(core))
+                        .put("ownerSecret", me.getString("ownerSecret"))
+                        .put("ownerDigestHex", SeyruCrossPair.sha256Hex(me.getString("ownerSecret")))
+                        .put("pubB64", me.getString("pubB64"))
+                        .put("inboxRouteId", me.optString("inboxRouteId", ""))
+                        .put("inboxReadCap", me.optString("inboxReadCap", ""))
+                        .put("inboxWriteCap", me.optString("inboxWriteCap", ""))
+                        .put("registered", me.optBoolean("registered", false))
+                    promise.resolve(out.toString())
+                    return
+                }
+                "xp_save_inbox" -> {
+                    val me = loadOrCreatePermanentId(master)
+                    val routeId = p.getString("routeId")
+                    val readCap = p.getString("readCap")
+                    val writeCap = p.getString("writeCap")
+                    me.put("inboxRouteId", routeId)
+                        .put("inboxReadCap", readCap)
+                        .put("inboxWriteCap", writeCap)
+                        .put("registered", p.optBoolean("registered", true))
+                    savePermanentId(master, me)
+                    val core = me.getString("core")
+                    val card = JSONObject()
+                        .put("v", 1)
+                        .put("routeId", routeId)
+                        .put("writeCap", writeCap)
+                        .put("pubB64", me.getString("pubB64"))
+                        .put("proto", "xpair-v1")
+                        .toString()
+                    val cardEnc = SeyruCrossPair.sealBase64(SeyruCrossPair.handleKey32(core), card)
+                    val out = JSONObject()
+                        .put("code", me.getString("code"))
+                        .put("codeDigestHex", SeyruCrossPair.handleCodeDigestHex(core))
+                        .put("ownerDigestHex", SeyruCrossPair.sha256Hex(me.getString("ownerSecret")))
+                        .put("cardEnc", cardEnc)
+                    promise.resolve(out.toString())
+                    return
+                }
+                "xp_open_card" -> {
+                    val core = SeyruCrossPair.normalizeCodeCore(p.getString("code"))
+                    val cardJson = SeyruCrossPair.openBase64(SeyruCrossPair.handleKey32(core), p.getString("cardEnc"))
+                    promise.resolve(cardJson)
+                    return
+                }
+                "xp_code_digest" -> {
+                    val core = SeyruCrossPair.normalizeCodeCore(p.getString("code"))
+                    promise.resolve(
+                        JSONObject()
+                            .put("code", SeyruCrossPair.formatCode(core))
+                            .put("codeDigestHex", SeyruCrossPair.handleCodeDigestHex(core))
+                            .toString(),
+                    )
+                    return
+                }
+                "xp_add_contact" -> {
+                    val me = loadOrCreatePermanentId(master)
+                    val peerRouteId = p.getString("peerRouteId")
+                    val peerWriteCap = p.getString("peerWriteCap")
+                    val peerPubB64 = p.getString("peerPubB64")
+                    val localRouteId = p.getString("localRouteId")
+                    val localReadCap = p.getString("localReadCap")
+                    val localWriteCap = p.getString("localWriteCap")
+                    val alias = p.optString("alias", "New contact").trim().ifEmpty { "New contact" }.take(48)
+                    val mode = p.optString("mode", "standard")
+                    val myPub = me.getString("pubB64")
+                    val myPriv = me.getString("privB64")
+                    require(peerRouteId != localRouteId && peerPubB64 != myPub)
+                    val sharedKey = SeyruCrossPair.deriveSharedKey32(myPriv, myPub, peerPubB64)
+                    saveCrossPairKey(master, localRouteId, sharedKey)
+                    mapCrossPairPubToRoute(master, peerPubB64, localRouteId)
+                    signalEngine.saveRouteCaps(
+                        master,
+                        RouteCapConfig(
+                            routeId = localRouteId,
+                            readCapability = localReadCap,
+                            writeCapability = localWriteCap,
+                            peerWriteRouteId = peerRouteId,
+                            peerWriteCapability = peerWriteCap,
+                            mode = mode,
+                            afterSeq = 0L,
+                        ),
+                    )
+                    val fp = SeyruCrossPair.sha256Hex(peerPubB64)
+                    database.upsertContact(localRouteId, alias, fp, mode, System.currentTimeMillis())
+                    val knockInner = JSONObject()
+                        .put("type", "xpair")
+                        .put("routeId", localRouteId)
+                        .put("writeCap", localWriteCap)
+                        .put("pubB64", myPub)
+                        .put("name", alias)
+                        .toString()
+                    val knockWire = JSONObject()
+                        .put("xp", 1)
+                        .put("fromPub", myPub)
+                        .put("ct", SeyruCrossPair.sealBase64(sharedKey, knockInner))
+                        .toString()
+                    val knockB64 = Base64.getEncoder().encodeToString(knockWire.toByteArray(Charsets.UTF_8))
+                    promise.resolve(
+                        JSONObject()
+                            .put("routeId", localRouteId)
+                            .put("peerRouteId", peerRouteId)
+                            .put("peerWriteCap", peerWriteCap)
+                            .put("knockEnvelopeBase64", knockB64)
+                            .toString(),
+                    )
+                    return
+                }
+                "xp_delete_info" -> {
+                    val raw = database.getUnsealedSignalState(master, "my_permanent_id_v1")
+                    if (raw == null) {
+                        promise.resolve("")
+                    } else {
+                        val me = JSONObject(String(raw, Charsets.UTF_8))
+                        val out = JSONObject()
+                            .put("routeId", me.optString("inboxRouteId", ""))
+                            .put("codeDigestHex", SeyruCrossPair.handleCodeDigestHex(me.getString("core")))
+                            .put("ownerSecret", me.getString("ownerSecret"))
+                        promise.resolve(out.toString())
+                    }
+                    return
+                }
                 "labOwner" -> {
                     promise.resolve(fresh())
                     return
@@ -1268,7 +1439,32 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         }
         try {
             val body = if (kind == "attachment") mediaBody(routeId, bodyText, key, false, liveOnly) else bodyText
-            val wire = signalEngine.encryptOutgoing(key, routeId, kind, body, deliveryId)
+            val xpKey = loadCrossPairKey(key, routeId)
+            val wire = if (xpKey != null) {
+                val me = loadOrCreatePermanentId(key)
+                val caps = requireNotNull(signalEngine.loadRouteCaps(key, routeId))
+                val inner = JSONObject()
+                    .put("type", kind)
+                    .put("deliveryId", deliveryId)
+                    .put("body", body)
+                    .put("text", if (kind == "text") body else "")
+                    .toString()
+                val ct = SeyruCrossPair.sealBase64(xpKey, inner)
+                val outer = JSONObject()
+                    .put("xp", 1)
+                    .put("fromPub", me.getString("pubB64"))
+                    .put("ct", ct)
+                    .toString()
+                EncryptedWireEnvelope(
+                    routeId = routeId,
+                    peerRouteId = caps.peerWriteRouteId,
+                    writeCapability = caps.peerWriteCapability,
+                    envelopeBase64 = Base64.getEncoder().encodeToString(outer.toByteArray(Charsets.UTF_8)),
+                    ciphertextType = 99,
+                )
+            } else {
+                signalEngine.encryptOutgoing(key, routeId, kind, body, deliveryId)
+            }
             val handle = UUID.randomUUID().toString()
             val now = System.currentTimeMillis()
             if (kind == "text") {
@@ -1376,18 +1572,90 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             return
         }
         try {
-            val dec = signalEngine.decryptIncoming(key, routeId, payloadBase64)
-            require(dec.targetDeliveryId == deliveryId && dec.kind in setOf("text","receipt","attachment","profile","call"))
+            val rawWireText = runCatching {
+                String(Base64.getDecoder().decode(payloadBase64), Charsets.UTF_8)
+            }.getOrNull()
+            val xpOuter = rawWireText?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { it.optInt("xp", 0) == 1 }
+            val decKind: String
+            val decBody: String
+            var effectiveRouteId = routeId
+            if (xpOuter != null) {
+                val fromPub = xpOuter.getString("fromPub")
+                val ct = xpOuter.getString("ct")
+                val me = loadOrCreatePermanentId(key)
+                val existingMappedRoute = lookupCrossPairRouteByPub(key, fromPub)
+                val xpKey = (existingMappedRoute?.let { loadCrossPairKey(key, it) })
+                    ?: loadCrossPairKey(key, routeId)
+                    ?: SeyruCrossPair.deriveSharedKey32(me.getString("privB64"), me.getString("pubB64"), fromPub)
+                val inner = JSONObject(SeyruCrossPair.openBase64(xpKey, ct))
+                val innerType = inner.optString("type", "")
+                if (innerType == "xpair") {
+                    val peerRouteId = inner.getString("routeId")
+                    val peerWriteCap = inner.getString("writeCap")
+                    val peerName = inner.optString("name", "New contact").trim().ifEmpty { "New contact" }.take(48)
+                    val sharedKey = SeyruCrossPair.deriveSharedKey32(me.getString("privB64"), me.getString("pubB64"), fromPub)
+                    saveCrossPairKey(key, peerRouteId, sharedKey)
+                    mapCrossPairPubToRoute(key, fromPub, peerRouteId)
+                    val inboxRead = me.optString("inboxReadCap", "")
+                    val inboxWrite = me.optString("inboxWriteCap", "")
+                    signalEngine.saveRouteCaps(
+                        key,
+                        RouteCapConfig(
+                            routeId = peerRouteId,
+                            readCapability = inboxRead,
+                            writeCapability = inboxWrite,
+                            peerWriteRouteId = peerRouteId,
+                            peerWriteCapability = peerWriteCap,
+                            mode = fsm.snapshot().mode.name.lowercase(java.util.Locale.ROOT),
+                            afterSeq = 0L,
+                        ),
+                    )
+                    database.upsertContact(
+                        peerRouteId,
+                        peerName,
+                        SeyruCrossPair.sha256Hex(fromPub),
+                        fsm.snapshot().mode.name.lowercase(java.util.Locale.ROOT),
+                        System.currentTimeMillis(),
+                    )
+                    if (isMax) volatileReplayIds.add(replayKey)
+                    else database.recordReplayMarker(replayKey, now + 48 * 60 * 60_000L)
+                    promise.resolve(
+                        Arguments.createMap().apply {
+                            putBoolean("handled", true)
+                            putString("profileUpdatedRouteId", peerRouteId)
+                        },
+                    )
+                    return
+                }
+                if (existingMappedRoute != null) {
+                    effectiveRouteId = existingMappedRoute
+                }
+                decKind = innerType
+                decBody = when {
+                    inner.has("body") && inner.optString("body", "").isNotEmpty() -> inner.optString("body", "")
+                    innerType == "text" -> inner.optString("text", "")
+                    innerType == "profile" -> inner.toString()
+                    innerType == "call" -> inner.toString()
+                    innerType == "receipt" -> inner.optString("targetDeliveryId", inner.optString("body", ""))
+                    else -> inner.toString()
+                }
+                require(decKind in setOf("text", "receipt", "attachment", "profile", "call"))
+            } else {
+                val dec = signalEngine.decryptIncoming(key, routeId, payloadBase64)
+                require(dec.targetDeliveryId == deliveryId && dec.kind in setOf("text","receipt","attachment","profile","call"))
+                decKind = dec.kind
+                decBody = dec.bodyText
+            }
             if (isMax) volatileReplayIds.add(replayKey)
             else database.recordReplayMarker(replayKey, now + 48 * 60 * 60_000L)
             val res = Arguments.createMap().apply { putBoolean("handled", true) }
-            if (dec.kind == "call") {
-                res.putString("callSignal", dec.bodyText)
+            if (decKind == "call") {
+                res.putString("callSignal", decBody)
                 promise.resolve(res)
                 return
             }
-            if (dec.kind == "profile") {
-                val obj = JSONObject(dec.bodyText)
+            if (decKind == "profile") {
+                val obj = JSONObject(decBody)
                 val pName = obj.optString("displayName", "").trim().take(48)
                 val pPhoto = obj.optString("photoDataUri", "")
                 require(isValidProfilePhotoDataUri(pPhoto))
@@ -1395,23 +1663,23 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
                     .put("displayName", pName)
                     .put("photoDataUri", pPhoto)
                     .toString()
-                database.putSealedSignalState(key, "peer_profile_v1:$routeId", saved.toByteArray(Charsets.UTF_8))
-                res.putString("profileUpdatedRouteId", routeId)
+                database.putSealedSignalState(key, "peer_profile_v1:$effectiveRouteId", saved.toByteArray(Charsets.UTF_8))
+                res.putString("profileUpdatedRouteId", effectiveRouteId)
                 promise.resolve(res)
                 return
             }
-            if (dec.kind == "attachment") {
-                res.putString("attachment", mediaBody(routeId, dec.bodyText, key, true, liveOnly))
+            if (decKind == "attachment") {
+                res.putString("attachment", mediaBody(effectiveRouteId, decBody, key, true, liveOnly))
                 promise.resolve(res)
                 return
             }
-            if (dec.kind == "receipt") {
-                val targetId = dec.bodyText
+            if (decKind == "receipt") {
+                val targetId = decBody
                 val entry = deliveryToHandleMap[targetId]
                 if (entry != null) {
                     val (handle, isVol) = entry
                     if (isVol) {
-                        volatileMaxMessages[routeId]?.let { list ->
+                        volatileMaxMessages[effectiveRouteId]?.let { list ->
                             for (i in list.indices) {
                                 if (list[i].first.messageHandle == handle) {
                                     list[i] = list[i].first.copy(status = "delivered") to list[i].second
@@ -1422,7 +1690,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
                         }
                     } else {
                         val row = database.getMessage(handle)
-                        if (row != null && row.routeId == routeId && row.direction == "out") {
+                        if (row != null && row.routeId == effectiveRouteId && row.direction == "out") {
                             database.updateMessageStatus(handle, "delivered")
                             val label = String(database.unsealBytes(key,row.sealedPayload,row.payloadIv),Charsets.UTF_8)
                             res.putMap("message",messageRowToMap(row.copy(status = "delivered"),label))
@@ -1440,7 +1708,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             if (isMax) {
                 row = MessageRow(
                     messageHandle = handle,
-                    routeId = routeId,
+                    routeId = effectiveRouteId,
                     direction = "in",
                     kind = "text",
                     status = "delivered",
@@ -1451,12 +1719,12 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
                     createdAtMs = now,
                     expiresAtMs = exp,
                 )
-                volatileMaxMessages.getOrPut(routeId) { mutableListOf() }.add(row to dec.bodyText)
+                volatileMaxMessages.getOrPut(effectiveRouteId) { mutableListOf() }.add(row to decBody)
             } else {
-                val (sealed, iv) = database.sealBytes(key, dec.bodyText.toByteArray(Charsets.UTF_8))
+                val (sealed, iv) = database.sealBytes(key, decBody.toByteArray(Charsets.UTF_8))
                 row = MessageRow(
                     messageHandle = handle,
-                    routeId = routeId,
+                    routeId = effectiveRouteId,
                     direction = "in",
                     kind = "text",
                     status = "delivered",
@@ -1469,8 +1737,8 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
                 )
                 database.insertMessage(row)
             }
-            val caps = signalEngine.loadRouteCaps(key, routeId)
-            res.putMap("message", messageRowToMap(row, dec.bodyText))
+            val caps = signalEngine.loadRouteCaps(key, effectiveRouteId)
+            res.putMap("message", messageRowToMap(row, decBody))
             res.putString("receiptForDeliveryId", deliveryId)
             if (caps != null) {
                 if (caps.peerWriteRouteId.isNotBlank()) res.putString("peerWriteRouteId", caps.peerWriteRouteId)
@@ -1487,6 +1755,7 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         val key = requireUnlockedMasterKey(generation, promise) ?: return
         val capsList = signalEngine.listAllRouteCaps(key)
         val arr = Arguments.createArray()
+        val seen = mutableSetOf<String>()
         val allowed = database.listContacts().filter { it.verified && !it.identityChanged && !it.blocked }.map { it.routeId }.toSet()
         for (c in capsList) {
             if (c.routeId !in allowed) continue
@@ -1494,14 +1763,37 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             val isMax = c.mode == "maximum" || fsm.snapshot().mode == ProtectionMode.MAXIMUM
             val liveActive = !isMax || activeLiveRoutes.contains(c.routeId)
             if (isMax && !liveActive) continue
+            // For cross-paired contacts received via permanent inbox, c.readCapability belongs to inbox route.
+            val meRaw = database.getUnsealedSignalState(key, "my_permanent_id_v1")
+            val inboxRoute = meRaw?.let { runCatching { JSONObject(String(it, Charsets.UTF_8)).optString("inboxRouteId", "") }.getOrNull() }.orEmpty()
+            val inboxRead = meRaw?.let { runCatching { JSONObject(String(it, Charsets.UTF_8)).optString("inboxReadCap", "") }.getOrNull() }.orEmpty()
+            val subRouteId = if (inboxRoute.isNotEmpty() && c.readCapability == inboxRead) inboxRoute else c.routeId
+            if (!seen.add(subRouteId)) continue
             arr.pushMap(
                 Arguments.createMap().apply {
-                    putString("routeId", c.routeId)
+                    putString("routeId", subRouteId)
                     putString("readCapability", c.readCapability)
                     putDouble("afterSeq", c.afterSeq.toDouble())
                     putBoolean("liveActive", liveActive)
                 },
             )
+        }
+        // Always subscribe to our permanent inbox route so cross-platform knocks arrive live.
+        runCatching {
+            val meRaw = database.getUnsealedSignalState(key, "my_permanent_id_v1") ?: return@runCatching
+            val me = JSONObject(String(meRaw, Charsets.UTF_8))
+            val inboxRoute = me.optString("inboxRouteId", "")
+            val inboxRead = me.optString("inboxReadCap", "")
+            if (inboxRoute.isNotEmpty() && inboxRead.isNotEmpty() && seen.add(inboxRoute)) {
+                arr.pushMap(
+                    Arguments.createMap().apply {
+                        putString("routeId", inboxRoute)
+                        putString("readCapability", inboxRead)
+                        putDouble("afterSeq", 0.0)
+                        putBoolean("liveActive", true)
+                    },
+                )
+            }
         }
         promise.resolve(arr)
     }

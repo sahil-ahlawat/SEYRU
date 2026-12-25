@@ -476,6 +476,9 @@ export function App(): React.JSX.Element {
       setPrivacyTourOpen(false);
       setOffers(new Set());
       if (syncRef.current) {
+        if (guardRef.current.state === 'VISIBLE') {
+          await syncRef.current.deletePermanentHandle(guardRef.current.sessionGeneration);
+        }
         syncRef.current.pickerReturn = null;
         syncRef.current.qrPickerReturn = null;
         syncRef.current.profilePickerReturn = null;

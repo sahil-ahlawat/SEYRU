@@ -87,7 +87,7 @@ class SeyruCameraGuard(
         for (candidate in candidates) {
             try {
                 val text = reader.decodeWithState(BinaryBitmap(HybridBinarizer(candidate))).text
-                if (text.startsWith("SEYRU2.") && text.length <= 200) {
+                if ((text.startsWith("SEYRU2.") || text.startsWith("SEYRU3.")) && text.length <= 220) {
                     return text
                 }
             } catch (_: Exception) {
@@ -518,7 +518,7 @@ class SeyruCameraGuard(
                     for (candidate in listOf(source, source.invert())) {
                         try {
                             val text = reader.decodeWithState(BinaryBitmap(HybridBinarizer(candidate))).text
-                            if (text.startsWith("SEYRU2.") && text.length <= 200) {
+                            if ((text.startsWith("SEYRU2.") || text.startsWith("SEYRU3.")) && text.length <= 220) {
                                 return text
                             }
                         } catch (_: Exception) {

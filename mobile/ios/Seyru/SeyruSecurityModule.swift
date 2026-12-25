@@ -728,6 +728,30 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         }
     }
 
+    private func loadOrCreatePermanentId(master: Data, db: SeyruDatabase) throws -> [String: Any] {
+        if let raw = db.getUnsealedSignalState(masterKey: master, stateKey: "my_permanent_id_v1"),
+           let obj = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] {
+            return obj
+        }
+        let code = SeyruCrossPair.newPermanentCode()
+        let core = try SeyruCrossPair.normalizeCodeCore(code)
+        let kp = SeyruCrossPair.generateKeyPair()
+        let obj: [String: Any] = [
+            "code": code,
+            "core": core,
+            "pubB64": kp.pubB64,
+            "privB64": kp.privRawB64,
+            "ownerSecret": SeyruCrossPair.randomOwnerSecret(),
+        ]
+        try savePermanentId(master: master, db: db, obj: obj)
+        return obj
+    }
+
+    private func savePermanentId(master: Data, db: SeyruDatabase, obj: [String: Any]) throws {
+        let data = try JSONSerialization.data(withJSONObject: obj)
+        try db.putSealedSignalState(masterKey: master, stateKey: "my_permanent_id_v1", plaintext: data)
+    }
+
     @objc
     public func pairDevice(_ op: String, payload: String, generation: Double, resolver resolve: @escaping RCTPromiseResolveBlock, rejecter reject: @escaping RCTPromiseRejectBlock) {
         guard let master = requireUnlockedKey(generation: generation, reject: reject) else { return }
@@ -737,6 +761,129 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             let gen = UInt64(max(0,generation))
             let current = fsm.snapshot().mode
             if op == "stop" { cameraGuard.endScan(); resolve(""); return }
+            if op == "xp_get" {
+                let me = try loadOrCreatePermanentId(master: key, db: db)
+                let core = me["core"] as? String ?? ""
+                let out: [String: Any] = [
+                    "code": me["code"] as? String ?? "",
+                    "codeDigestHex": SeyruCrossPair.handleCodeDigestHex(core),
+                    "ownerSecret": me["ownerSecret"] as? String ?? "",
+                    "ownerDigestHex": SeyruCrossPair.sha256Hex(me["ownerSecret"] as? String ?? ""),
+                    "pubB64": me["pubB64"] as? String ?? "",
+                    "inboxRouteId": me["inboxRouteId"] as? String ?? "",
+                    "inboxReadCap": me["inboxReadCap"] as? String ?? "",
+                    "inboxWriteCap": me["inboxWriteCap"] as? String ?? "",
+                    "registered": (me["registered"] as? Bool) ?? false,
+                ]
+                resolve(String(decoding: try JSONSerialization.data(withJSONObject: out), as: UTF8.self))
+                return
+            }
+            if op == "xp_save_inbox" {
+                var me = try loadOrCreatePermanentId(master: key, db: db)
+                guard let routeId = p["routeId"] as? String,
+                      let readCap = p["readCap"] as? String,
+                      let writeCap = p["writeCap"] as? String else { throw invalid }
+                me["inboxRouteId"] = routeId
+                me["inboxReadCap"] = readCap
+                me["inboxWriteCap"] = writeCap
+                me["registered"] = (p["registered"] as? Bool) ?? true
+                try savePermanentId(master: key, db: db, obj: me)
+                let core = me["core"] as? String ?? ""
+                let cardObj: [String: Any] = [
+                    "v": 1,
+                    "routeId": routeId,
+                    "writeCap": writeCap,
+                    "pubB64": me["pubB64"] as? String ?? "",
+                    "proto": "xpair-v1",
+                ]
+                let cardJson = String(decoding: try JSONSerialization.data(withJSONObject: cardObj), as: UTF8.self)
+                let cardEnc = try SeyruCrossPair.sealBase64(key32: SeyruCrossPair.handleKey32(core), plaintextUtf8: cardJson)
+                let out: [String: String] = [
+                    "code": me["code"] as? String ?? "",
+                    "codeDigestHex": SeyruCrossPair.handleCodeDigestHex(core),
+                    "ownerDigestHex": SeyruCrossPair.sha256Hex(me["ownerSecret"] as? String ?? ""),
+                    "cardEnc": cardEnc,
+                ]
+                resolve(String(decoding: try JSONSerialization.data(withJSONObject: out), as: UTF8.self))
+                return
+            }
+            if op == "xp_code_digest" {
+                let core = try SeyruCrossPair.normalizeCodeCore(p["code"] as? String ?? "")
+                let out: [String: String] = [
+                    "code": SeyruCrossPair.formatCode(core),
+                    "codeDigestHex": SeyruCrossPair.handleCodeDigestHex(core),
+                ]
+                resolve(String(decoding: try JSONSerialization.data(withJSONObject: out), as: UTF8.self))
+                return
+            }
+            if op == "xp_open_card" {
+                let core = try SeyruCrossPair.normalizeCodeCore(p["code"] as? String ?? "")
+                let cardEnc = p["cardEnc"] as? String ?? ""
+                resolve(try SeyruCrossPair.openBase64(key32: SeyruCrossPair.handleKey32(core), combinedB64: cardEnc))
+                return
+            }
+            if op == "xp_add_contact" {
+                let me = try loadOrCreatePermanentId(master: key, db: db)
+                guard let peerRouteId = p["peerRouteId"] as? String,
+                      let peerWriteCap = p["peerWriteCap"] as? String,
+                      let peerPubB64 = p["peerPubB64"] as? String,
+                      let localRouteId = p["localRouteId"] as? String,
+                      let localReadCap = p["localReadCap"] as? String,
+                      let localWriteCap = p["localWriteCap"] as? String,
+                      let myPub = me["pubB64"] as? String,
+                      let myPriv = me["privB64"] as? String,
+                      peerRouteId != localRouteId, peerPubB64 != myPub else { throw invalid }
+                let rawAlias = (p["alias"] as? String ?? "New contact").trimmingCharacters(in: .whitespacesAndNewlines)
+                let alias = String((rawAlias.isEmpty ? "New contact" : rawAlias).prefix(48))
+                let mode = p["mode"] as? String ?? "standard"
+                let sharedKey = try SeyruCrossPair.deriveSharedKey32(privRawB64: myPriv, myPubB64: myPub, peerPubB64: peerPubB64)
+                try db.putSealedSignalState(masterKey: key, stateKey: "xpair_key_v1:\(localRouteId)", plaintext: Data(sharedKey.base64EncodedString().utf8))
+                try db.putSealedSignalState(masterKey: key, stateKey: "xpair_pub_v1:\(peerPubB64)", plaintext: Data(localRouteId.utf8))
+                try engine.saveRouteCaps(masterKey: key, caps: RouteCapConfig(
+                    routeId: localRouteId,
+                    readCapability: localReadCap,
+                    writeCapability: localWriteCap,
+                    peerWriteRouteId: peerRouteId,
+                    peerWriteCapability: peerWriteCap,
+                    mode: mode,
+                    afterSeq: 0
+                ))
+                db.upsertContact(routeId: localRouteId, localAlias: alias, peerIdentityFp: SeyruCrossPair.sha256Hex(peerPubB64), strictestMode: mode, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+                let knockInnerObj: [String: String] = [
+                    "type": "xpair",
+                    "routeId": localRouteId,
+                    "writeCap": localWriteCap,
+                    "pubB64": myPub,
+                    "name": alias,
+                ]
+                let knockInner = String(decoding: try JSONSerialization.data(withJSONObject: knockInnerObj), as: UTF8.self)
+                let knockCt = try SeyruCrossPair.sealBase64(key32: sharedKey, plaintextUtf8: knockInner)
+                let knockWireObj: [String: Any] = ["xp": 1, "fromPub": myPub, "ct": knockCt]
+                let knockWireData = try JSONSerialization.data(withJSONObject: knockWireObj)
+                let out: [String: String] = [
+                    "routeId": localRouteId,
+                    "peerRouteId": peerRouteId,
+                    "peerWriteCap": peerWriteCap,
+                    "knockEnvelopeBase64": knockWireData.base64EncodedString(),
+                ]
+                resolve(String(decoding: try JSONSerialization.data(withJSONObject: out), as: UTF8.self))
+                return
+            }
+            if op == "xp_delete_info" {
+                guard let raw = db.getUnsealedSignalState(masterKey: key, stateKey: "my_permanent_id_v1"),
+                      let me = try JSONSerialization.jsonObject(with: raw) as? [String: Any],
+                      let core = me["core"] as? String else {
+                    resolve("")
+                    return
+                }
+                let out: [String: String] = [
+                    "routeId": me["inboxRouteId"] as? String ?? "",
+                    "codeDigestHex": SeyruCrossPair.handleCodeDigestHex(core),
+                    "ownerSecret": me["ownerSecret"] as? String ?? "",
+                ]
+                resolve(String(decoding: try JSONSerialization.data(withJSONObject: out), as: UTF8.self))
+                return
+            }
             if op == "labOwner" {
                 let b = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }.base64EncodedString()
                     .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
@@ -802,7 +949,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                 return
             }
             if op == "qr" {
-                guard let text = p["text"] as? String, (100...200).contains(text.count),
+                guard let text = p["text"] as? String, (16...220).contains(text.count),
                       let filter = CIFilter(name:"CIQRCodeGenerator") else { throw invalid }
                 filter.setValue(Data(text.utf8), forKey:"inputMessage")
                 guard let output = filter.outputImage?.transformed(by:CGAffineTransform(scaleX:10,y:10)),
@@ -1121,13 +1268,39 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         }
         do {
             let body = kind == "attachment" ? try mediaBody(routeId, bodyText, key, incoming: false, live: liveOnly) : bodyText
-            let wire = try engine.encryptOutgoing(
-                masterKey: key,
-                routeId: routeId,
-                kind: kind,
-                bodyText: body,
-                deliveryId: deliveryId
-            )
+            let wire: EncryptedWireEnvelope
+            if let xpKeyRaw = database?.getUnsealedSignalState(masterKey: key, stateKey: "xpair_key_v1:\(routeId)"),
+               let xpKeyStr = String(data: xpKeyRaw, encoding: .utf8),
+               let xpKey = Data(base64Encoded: xpKeyStr),
+               let db = database,
+               let caps = engine.loadRouteCaps(masterKey: key, routeId: routeId) {
+                let me = try loadOrCreatePermanentId(master: key, db: db)
+                let myPub = me["pubB64"] as? String ?? ""
+                let innerObj: [String: String] = [
+                    "type": kind,
+                    "deliveryId": deliveryId,
+                    "body": body,
+                    "text": kind == "text" ? body : "",
+                ]
+                let innerJson = String(decoding: try JSONSerialization.data(withJSONObject: innerObj), as: UTF8.self)
+                let ct = try SeyruCrossPair.sealBase64(key32: xpKey, plaintextUtf8: innerJson)
+                let outerData = try JSONSerialization.data(withJSONObject: ["xp": 1, "fromPub": myPub, "ct": ct])
+                wire = EncryptedWireEnvelope(
+                    routeId: routeId,
+                    peerRouteId: caps.peerWriteRouteId,
+                    writeCapability: caps.peerWriteCapability,
+                    envelopeBase64: outerData.base64EncodedString(),
+                    ciphertextType: 99
+                )
+            } else {
+                wire = try engine.encryptOutgoing(
+                    masterKey: key,
+                    routeId: routeId,
+                    kind: kind,
+                    bodyText: body,
+                    deliveryId: deliveryId
+                )
+            }
             let handle = UUID().uuidString
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             if kind == "text" {
@@ -1267,31 +1440,94 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         }
 
         do {
-            let dec = try engine.decryptIncoming(masterKey: key, routeId: routeId, envelopeBase64: payloadBase64)
-            guard dec.targetDeliveryId == deliveryId, ["text","receipt","attachment","profile","call"].contains(dec.kind) else { throw invalid }
+            let decKind: String
+            let decBody: String
+            var effectiveRouteId = routeId
+            if let db = database,
+               let rawWireData = Data(base64Encoded: payloadBase64),
+               let xpOuter = (try? JSONSerialization.jsonObject(with: rawWireData)) as? [String: Any],
+               (xpOuter["xp"] as? Int) == 1,
+               let fromPub = xpOuter["fromPub"] as? String,
+               let ct = xpOuter["ct"] as? String {
+                let me = try loadOrCreatePermanentId(master: key, db: db)
+                let myPub = me["pubB64"] as? String ?? ""
+                let myPriv = me["privB64"] as? String ?? ""
+                let mappedRoute = db.getUnsealedSignalState(masterKey: key, stateKey: "xpair_pub_v1:\(fromPub)")
+                    .flatMap { String(data: $0, encoding: .utf8) }
+                let storedKey: Data? = (mappedRoute ?? Optional(routeId)).flatMap { rid in
+                    db.getUnsealedSignalState(masterKey: key, stateKey: "xpair_key_v1:\(rid)")
+                        .flatMap { String(data: $0, encoding: .utf8) }
+                        .flatMap { Data(base64Encoded: $0) }
+                }
+                let xpKey = try storedKey ?? SeyruCrossPair.deriveSharedKey32(privRawB64: myPriv, myPubB64: myPub, peerPubB64: fromPub)
+                let innerStr = try SeyruCrossPair.openBase64(key32: xpKey, combinedB64: ct)
+                guard let inner = try JSONSerialization.jsonObject(with: Data(innerStr.utf8)) as? [String: Any],
+                      let innerType = inner["type"] as? String else { throw invalid }
+                if innerType == "xpair" {
+                    guard let peerRouteId = inner["routeId"] as? String,
+                          let peerWriteCap = inner["writeCap"] as? String else { throw invalid }
+                    let rawName = (inner["name"] as? String ?? "New contact").trimmingCharacters(in: .whitespacesAndNewlines)
+                    let peerName = String((rawName.isEmpty ? "New contact" : rawName).prefix(48))
+                    let shared = try SeyruCrossPair.deriveSharedKey32(privRawB64: myPriv, myPubB64: myPub, peerPubB64: fromPub)
+                    try db.putSealedSignalState(masterKey: key, stateKey: "xpair_key_v1:\(peerRouteId)", plaintext: Data(shared.base64EncodedString().utf8))
+                    try db.putSealedSignalState(masterKey: key, stateKey: "xpair_pub_v1:\(fromPub)", plaintext: Data(peerRouteId.utf8))
+                    let modeStr = fsm.snapshot().mode.rawValue
+                    try engine.saveRouteCaps(masterKey: key, caps: RouteCapConfig(
+                        routeId: peerRouteId,
+                        readCapability: me["inboxReadCap"] as? String ?? "",
+                        writeCapability: me["inboxWriteCap"] as? String ?? "",
+                        peerWriteRouteId: peerRouteId,
+                        peerWriteCapability: peerWriteCap,
+                        mode: modeStr,
+                        afterSeq: 0
+                    ))
+                    db.upsertContact(routeId: peerRouteId, localAlias: peerName, peerIdentityFp: SeyruCrossPair.sha256Hex(fromPub), strictestMode: modeStr, nowMs: nowMs)
+                    if isMax { volatileReplayIds.insert(replayKey) }
+                    else { db.recordReplayMarker(marker: replayKey, expiresAtMs: nowMs + 48 * 60 * 60_000) }
+                    resolve(["handled": true, "profileUpdatedRouteId": peerRouteId])
+                    return
+                }
+                if let mappedRoute = mappedRoute { effectiveRouteId = mappedRoute }
+                guard ["text", "receipt", "attachment", "profile", "call"].contains(innerType) else { throw invalid }
+                decKind = innerType
+                if let b = inner["body"] as? String, !b.isEmpty {
+                    decBody = b
+                } else if innerType == "text" {
+                    decBody = inner["text"] as? String ?? ""
+                } else if innerType == "receipt" {
+                    decBody = inner["targetDeliveryId"] as? String ?? inner["body"] as? String ?? ""
+                } else {
+                    decBody = innerStr
+                }
+            } else {
+                let dec = try engine.decryptIncoming(masterKey: key, routeId: routeId, envelopeBase64: payloadBase64)
+                guard dec.targetDeliveryId == deliveryId, ["text","receipt","attachment","profile","call"].contains(dec.kind) else { throw invalid }
+                decKind = dec.kind
+                decBody = dec.bodyText
+            }
             if isMax { volatileReplayIds.insert(replayKey) }
             else { database?.recordReplayMarker(marker:replayKey, expiresAtMs:nowMs + 48 * 60 * 60_000) }
-            if dec.kind == "call" {
-                resolve(["handled": true, "callSignal": dec.bodyText])
+            if decKind == "call" {
+                resolve(["handled": true, "callSignal": decBody])
                 return
             }
-            if dec.kind == "profile" {
-                guard let obj = try JSONSerialization.jsonObject(with: Data(dec.bodyText.utf8)) as? [String: Any] else { throw invalid }
+            if decKind == "profile" {
+                guard let obj = try JSONSerialization.jsonObject(with: Data(decBody.utf8)) as? [String: Any] else { throw invalid }
                 let pName = String(((obj["displayName"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(48))
                 let pPhoto = (obj["photoDataUri"] as? String) ?? ""
                 guard isValidProfilePhotoDataUri(pPhoto) else { throw invalid }
                 let data = try JSONSerialization.data(withJSONObject: ["displayName": pName, "photoDataUri": pPhoto])
-                try database?.putSealedSignalState(masterKey: key, stateKey: "peer_profile_v1:\(routeId)", plaintext: data)
-                resolve(["handled": true, "profileUpdatedRouteId": routeId])
+                try database?.putSealedSignalState(masterKey: key, stateKey: "peer_profile_v1:\(effectiveRouteId)", plaintext: data)
+                resolve(["handled": true, "profileUpdatedRouteId": effectiveRouteId])
                 return
             }
-            if dec.kind == "attachment" {
-                let body = try mediaBody(routeId, dec.bodyText, key, incoming: true, live: liveOnly)
+            if decKind == "attachment" {
+                let body = try mediaBody(effectiveRouteId, decBody, key, incoming: true, live: liveOnly)
                 resolve(["handled": true, "attachment": body])
                 return
             }
-            if dec.kind == "receipt" {
-                let targetId = dec.bodyText
+            if decKind == "receipt" {
+                let targetId = decBody
                 if let (handle, isVol) = deliveryToHandleMap[targetId] {
                     if isVol {
                         if var list = volatileMaxMessages[routeId],
@@ -1315,7 +1551,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                             resolve(["handled":true,"message":messageRowToDict(updated,ephemeralLabel:list[idx].1)])
                             return
                         }
-                    } else if let row = database?.getMessage(messageHandle:handle), row.routeId == routeId, row.direction == "out" {
+                    } else if let row = database?.getMessage(messageHandle:handle), row.routeId == effectiveRouteId, row.direction == "out" {
                         database?.updateMessageStatus(messageHandle: handle, newStatus: "delivered")
                         deliveryToHandleMap.removeValue(forKey:targetId)
                         if let updated = database?.getMessage(messageHandle:handle) {
@@ -1335,7 +1571,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             if isMax {
                 row = MessageRow(
                     messageHandle: handle,
-                    routeId: routeId,
+                    routeId: effectiveRouteId,
                     direction: "in",
                     kind: "text",
                     status: "delivered",
@@ -1345,14 +1581,14 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                     createdAtMs: nowMs,
                     expiresAtMs: expMs
                 )
-                var list = volatileMaxMessages[routeId] ?? []
-                list.append((row, dec.bodyText))
-                volatileMaxMessages[routeId] = list
+                var list = volatileMaxMessages[effectiveRouteId] ?? []
+                list.append((row, decBody))
+                volatileMaxMessages[effectiveRouteId] = list
             } else {
-                let sealed = try database?.seal(masterKey: key, plaintext: Data(dec.bodyText.utf8)) ?? Data()
+                let sealed = try database?.seal(masterKey: key, plaintext: Data(decBody.utf8)) ?? Data()
                 row = MessageRow(
                     messageHandle: handle,
-                    routeId: routeId,
+                    routeId: effectiveRouteId,
                     direction: "in",
                     kind: "text",
                     status: "delivered",
@@ -1367,10 +1603,10 @@ public final class SeyruSecurityModule: RCTEventEmitter {
 
             var out: [String: Any] = [
                 "handled": true,
-                "message": messageRowToDict(row, ephemeralLabel: dec.bodyText),
+                "message": messageRowToDict(row, ephemeralLabel: decBody),
                 "receiptForDeliveryId": deliveryId,
             ]
-            if let caps = engine.loadRouteCaps(masterKey: key, routeId: routeId) {
+            if let caps = engine.loadRouteCaps(masterKey: key, routeId: effectiveRouteId) {
                 if !caps.peerWriteRouteId.isEmpty { out["peerWriteRouteId"] = caps.peerWriteRouteId }
                 if !caps.peerWriteCapability.isEmpty { out["peerWriteCapability"] = caps.peerWriteCapability }
             }
@@ -1392,17 +1628,33 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         }
         let allCaps = engine.listAllRouteCaps(masterKey: key)
         var subs: [[String: Any]] = []
+        var seen = Set<String>()
+        let meObj: [String: Any]? = database?.getUnsealedSignalState(masterKey: key, stateKey: "my_permanent_id_v1")
+            .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+        let inboxRoute = meObj?["inboxRouteId"] as? String ?? ""
+        let inboxRead = meObj?["inboxReadCap"] as? String ?? ""
         let allowed = Set((database?.listContacts() ?? []).filter { $0.verified && !$0.blocked && !$0.identityChanged }.map { $0.routeId })
         for c in allCaps where allowed.contains(c.routeId) {
             if c.readCapability.isEmpty { continue }
             let isMax = c.mode == "maximum" || fsm.snapshot().mode == .maximum
             let liveActive = !isMax || activeLiveRoutes.contains(c.routeId)
             if isMax && !liveActive { continue }
+            let subRouteId = (!inboxRoute.isEmpty && c.readCapability == inboxRead) ? inboxRoute : c.routeId
+            if seen.contains(subRouteId) { continue }
+            seen.insert(subRouteId)
             subs.append([
-                "routeId": c.routeId,
+                "routeId": subRouteId,
                 "readCapability": c.readCapability,
                 "afterSeq": c.afterSeq,
                 "liveActive": liveActive,
+            ])
+        }
+        if !inboxRoute.isEmpty && !inboxRead.isEmpty && !seen.contains(inboxRoute) {
+            subs.append([
+                "routeId": inboxRoute,
+                "readCapability": inboxRead,
+                "afterSeq": 0,
+                "liveActive": true,
             ])
         }
         resolve(subs)

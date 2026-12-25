@@ -116,6 +116,40 @@ export class SeyruGatewayClient {
     });
   }
 
+  async upsertHandle(
+    readCapability: string,
+    routeId: string,
+    codeDigestHex: string,
+    ownerDigestHex: string,
+    cardEnc: string,
+  ): Promise<{ registered: boolean; createdAtUtc: string }> {
+    return this.requestJson('/v1/handles', {
+      method: 'POST',
+      bearer: readCapability,
+      body: { routeId, codeDigestHex, ownerDigestHex, cardEnc },
+    });
+  }
+
+  async lookupHandle(codeDigestHex: string): Promise<{ cardEnc: string; createdAtUtc: string }> {
+    return this.requestJson('/v1/handles/lookup', {
+      method: 'POST',
+      body: { codeDigestHex },
+    });
+  }
+
+  async deleteHandle(
+    readCapability: string,
+    routeId: string,
+    codeDigestHex: string,
+    ownerSecret: string,
+  ): Promise<{ deleted: boolean }> {
+    return this.requestJson('/v1/handles', {
+      method: 'DELETE',
+      bearer: readCapability,
+      body: { routeId, codeDigestHex, ownerSecret },
+    });
+  }
+
   async redeemInvite(
     readCapability: string,
     inviteId: string,

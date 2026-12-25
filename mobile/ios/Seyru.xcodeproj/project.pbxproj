@@ -15,6 +15,7 @@
 		A10000010000000000000002 /* SeyruViewerGuardFSM.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000002 /* SeyruViewerGuardFSM.swift */; };
 		A10000010000000000000003 /* SeyruKeychainManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000003 /* SeyruKeychainManager.swift */; };
 		A10000010000000000000004 /* SeyruCameraGuard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000004 /* SeyruCameraGuard.swift */; };
+		A10000010000000000000019 /* SeyruCrossPair.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000019 /* SeyruCrossPair.swift */; };
 		A10000010000000000000005 /* SeyruCallKitManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000005 /* SeyruCallKitManager.swift */; };
 		A10000010000000000000006 /* SeyruDatabase.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000006 /* SeyruDatabase.swift */; };
 		A10000010000000000000007 /* SeyruSecurityModule.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000010000000000000007 /* SeyruSecurityModule.swift */; };
@@ -48,6 +49,7 @@
 		B10000010000000000000002 /* SeyruViewerGuardFSM.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = SeyruViewerGuardFSM.swift; path = Seyru/SeyruViewerGuardFSM.swift; sourceTree = "<group>"; };
 		B10000010000000000000003 /* SeyruKeychainManager.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = SeyruKeychainManager.swift; path = Seyru/SeyruKeychainManager.swift; sourceTree = "<group>"; };
 		B10000010000000000000004 /* SeyruCameraGuard.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = SeyruCameraGuard.swift; path = Seyru/SeyruCameraGuard.swift; sourceTree = "<group>"; };
+		B10000010000000000000019 /* SeyruCrossPair.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = SeyruCrossPair.swift; path = Seyru/SeyruCrossPair.swift; sourceTree = "<group>"; };
 		B10000010000000000000005 /* SeyruCallKitManager.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = SeyruCallKitManager.swift; path = Seyru/SeyruCallKitManager.swift; sourceTree = "<group>"; };
 		B10000010000000000000006 /* SeyruDatabase.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = SeyruDatabase.swift; path = Seyru/SeyruDatabase.swift; sourceTree = "<group>"; };
 		B10000010000000000000007 /* SeyruSecurityModule.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = SeyruSecurityModule.swift; path = Seyru/SeyruSecurityModule.swift; sourceTree = "<group>"; };
@@ -96,6 +98,7 @@
 				B10000010000000000000002 /* SeyruViewerGuardFSM.swift */,
 				B10000010000000000000003 /* SeyruKeychainManager.swift */,
 				B10000010000000000000004 /* SeyruCameraGuard.swift */,
+				B10000010000000000000019 /* SeyruCrossPair.swift */,
 				B10000010000000000000005 /* SeyruCallKitManager.swift */,
 				B10000010000000000000006 /* SeyruDatabase.swift */,
 				B10000010000000000000007 /* SeyruSecurityModule.swift */,
@@ -269,6 +272,7 @@
 				A10000010000000000000002 /* SeyruViewerGuardFSM.swift in Sources */,
 				A10000010000000000000003 /* SeyruKeychainManager.swift in Sources */,
 				A10000010000000000000004 /* SeyruCameraGuard.swift in Sources */,
+				A10000010000000000000019 /* SeyruCrossPair.swift in Sources */,
 				A10000010000000000000005 /* SeyruCallKitManager.swift in Sources */,
 				A10000010000000000000006 /* SeyruDatabase.swift in Sources */,
 				A10000010000000000000007 /* SeyruSecurityModule.swift in Sources */,

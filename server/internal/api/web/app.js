@@ -127,6 +127,69 @@
     return new Uint8Array(derived);
   }
 
+  async function deriveCrossSharedKey(myPrivJwk, myPubB64, peerPubB64) {
+    const priv = await crypto.subtle.importKey('jwk', myPrivJwk, { name: 'ECDH', namedCurve: 'P-256' }, false, ['deriveBits']);
+    const peer = await crypto.subtle.importKey('raw', fromB64(peerPubB64), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    const bits = await crypto.subtle.deriveBits({ name: 'ECDH', public: peer }, priv, 256);
+    const hkdfKey = await crypto.subtle.importKey('raw', bits, 'HKDF', false, ['deriveBits']);
+    const [p1, p2] = myPubB64 <= peerPubB64 ? [myPubB64, peerPubB64] : [peerPubB64, myPubB64];
+    const derived = await crypto.subtle.deriveBits(
+      { name: 'HKDF', hash: 'SHA-256', salt: enc.encode('seyru-xchat-v1'), info: enc.encode(`seyru-xpair-v1|${p1}|${p2}`) },
+      hkdfKey,
+      256,
+    );
+    return new Uint8Array(derived);
+  }
+
+  async function ensurePermanentHandle() {
+    if (!state) return null;
+    if (!state.handle) {
+      const code = newShortId();
+      const core = normalizeShortId(code);
+      const kp = await generateP256Pair();
+      state.handle = {
+        code,
+        core,
+        pubB64: kp.pubB64,
+        privJwk: kp.privJwk,
+        ownerSecret: randToken(),
+        inboxRouteId: '',
+        inboxReadCap: '',
+        inboxWriteCap: '',
+        registered: false,
+      };
+      saveState();
+    }
+    const h = state.handle;
+    if (!h.inboxRouteId || !h.inboxReadCap || !h.inboxWriteCap || !h.registered) {
+      if (!h.inboxRouteId || !h.inboxReadCap || !h.inboxWriteCap) {
+        const route = await createLocalRoute(state.mode || 'standard');
+        h.inboxRouteId = route.routeId;
+        h.inboxReadCap = route.readCapability;
+        h.inboxWriteCap = route.writeCapability;
+      }
+      const codeDigestHex = await sha256Hex(`seyru-handle-v1|${h.core}`);
+      const ownerDigestHex = await sha256Hex(h.ownerSecret);
+      const handleKey = await sha256(`seyru-handle-key-v1|${h.core}`);
+      const cardEnc = await sealJson(handleKey, {
+        v: 1,
+        routeId: h.inboxRouteId,
+        writeCap: h.inboxWriteCap,
+        pubB64: h.pubB64,
+        proto: 'xpair-v1',
+      });
+      await api('/v1/handles', {
+        method: 'POST',
+        bearer: h.inboxReadCap,
+        body: { routeId: h.inboxRouteId, codeDigestHex, ownerDigestHex, cardEnc },
+      });
+      h.registered = true;
+      saveState();
+      connectMux();
+    }
+    return h;
+  }
+
   async function generateP256Pair() {
     const pair = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
     const pubRaw = await crypto.subtle.exportKey('raw', pair.publicKey);
@@ -323,7 +386,29 @@
   }
 
   function connectMux() {
-    if (!state || !state.contacts.length) {
+    if (!state) return;
+    const routes = [];
+    const seen = new Set();
+    if (state.handle?.inboxRouteId && state.handle?.inboxReadCap) {
+      seen.add(state.handle.inboxRouteId);
+      routes.push({
+        routeId: state.handle.inboxRouteId,
+        readCapability: state.handle.inboxReadCap,
+        afterSeq: state.handle.afterSeq || 0,
+        liveActive: true,
+      });
+    }
+    for (const c of state.contacts) {
+      if (!c.routeId || !c.readCapability || seen.has(c.routeId)) continue;
+      seen.add(c.routeId);
+      routes.push({
+        routeId: c.routeId,
+        readCapability: c.readCapability,
+        afterSeq: c.afterSeq || 0,
+        liveActive: true,
+      });
+    }
+    if (!routes.length) {
       $('conn-pill').textContent = 'Ready';
       $('conn-pill').classList.remove('warn');
       return;
@@ -337,15 +422,7 @@
     ws.onopen = () => {
       $('conn-pill').textContent = 'Connected';
       $('conn-pill').classList.remove('warn');
-      ws.send(JSON.stringify({
-        type: 'subscribe',
-        routes: state.contacts.map((c) => ({
-          routeId: c.routeId,
-          readCapability: c.readCapability,
-          afterSeq: c.afterSeq || 0,
-          liveActive: true,
-        })),
-      }));
+      ws.send(JSON.stringify({ type: 'subscribe', routes }));
     };
     ws.onmessage = async (ev) => {
       try {
@@ -367,35 +444,114 @@
   async function sendEnvelope(contact, obj, liveOnly = false, wakeKind = 'message') {
     const shared = fromB64(contact.sharedKeyB64);
     const deliveryId = randHex(16);
-    const sealed = await sealJson(shared, { ...obj, deliveryId });
+    let payloadBase64;
+    if (contact.xpair && state?.handle?.pubB64) {
+      const inner = {
+        ...obj,
+        deliveryId,
+        body: obj.type === 'text' ? String(obj.text || '')
+          : obj.type === 'receipt' ? String(obj.target || '')
+            : obj.type === 'call' ? JSON.stringify(obj)
+              : obj.type === 'profile' ? JSON.stringify(obj)
+                : '',
+      };
+      const ct = await sealJson(shared, inner);
+      payloadBase64 = b64(enc.encode(JSON.stringify({ xp: 1, fromPub: state.handle.pubB64, ct })));
+    } else {
+      payloadBase64 = await sealJson(shared, { ...obj, deliveryId });
+    }
     return api('/v1/envelopes', {
       method: 'POST',
       bearer: contact.peerWriteCap,
-      body: { routeId: contact.peerRouteId, deliveryId, payloadBase64: sealed, liveOnly, wakeKind },
+      body: { routeId: contact.peerRouteId, deliveryId, payloadBase64, liveOnly, wakeKind },
     });
   }
 
   async function handleIncoming(frame) {
-    const c = state.contacts.find((x) => x.routeId === frame.routeId);
+    let msg = null;
+    let c = state.contacts.find((x) => x.routeId === frame.routeId);
+    let xpOuter = null;
+    try {
+      const rawText = dec.decode(fromB64(frame.payloadBase64));
+      const parsed = JSON.parse(rawText);
+      if (parsed && parsed.xp === 1 && parsed.fromPub && parsed.ct) xpOuter = parsed;
+    } catch {}
+
+    if (xpOuter && state.handle) {
+      const existingByPub = state.contacts.find((x) => x.peerPubB64 === xpOuter.fromPub);
+      if (existingByPub) c = existingByPub;
+      const shared = existingByPub
+        ? fromB64(existingByPub.sharedKeyB64)
+        : await deriveCrossSharedKey(state.handle.privJwk, state.handle.pubB64, xpOuter.fromPub);
+      msg = await openJson(shared, xpOuter.ct);
+      if (msg.type === 'xpair') {
+        const peerRouteId = msg.routeId;
+        if (!state.contacts.some((x) => x.routeId === peerRouteId)) {
+          state.contacts.push({
+            routeId: peerRouteId,
+            readCapability: state.handle.inboxReadCap,
+            writeCapability: state.handle.inboxWriteCap,
+            peerRouteId,
+            peerWriteCap: msg.writeCap,
+            peerPubB64: xpOuter.fromPub,
+            sharedKeyB64: b64(shared),
+            xpair: true,
+            alias: String(msg.name || 'New contact').slice(0, 48),
+            peerName: '',
+            peerPhoto: '',
+            afterSeq: 0,
+            messages: [],
+          });
+          if (frame.seq && frame.seq > (state.handle.afterSeq || 0)) state.handle.afterSeq = frame.seq;
+          saveState();
+          renderApp();
+          toast('New contact added!');
+          const added = state.contacts.find((x) => x.routeId === peerRouteId);
+          if (added) await sendEnvelope(added, {
+            type: 'profile',
+            displayName: state.profile.shareName ? state.profile.displayName : '',
+            photoDataUri: state.profile.sharePhoto ? state.profile.photoDataUri : '',
+          }).catch(() => undefined);
+        }
+        return;
+      }
+      if (frame.routeId === state.handle.inboxRouteId && frame.seq && frame.seq > (state.handle.afterSeq || 0)) {
+        state.handle.afterSeq = frame.seq;
+      }
+    }
+
     if (!c) return;
-    if (frame.seq && frame.seq > (c.afterSeq || 0)) c.afterSeq = frame.seq;
-    const shared = fromB64(c.sharedKeyB64);
-    const msg = await openJson(shared, frame.payloadBase64);
+    if (!msg) {
+      if (frame.seq && frame.seq > (c.afterSeq || 0)) c.afterSeq = frame.seq;
+      const shared = fromB64(c.sharedKeyB64);
+      msg = await openJson(shared, frame.payloadBase64);
+    }
+
     if (msg.type === 'text') {
+      const textVal = String(msg.text || msg.body || '');
       c.messages = c.messages || [];
-      c.messages.push({ id: msg.deliveryId, out: false, kind: 'text', text: String(msg.text || '') });
+      c.messages.push({ id: msg.deliveryId || frame.deliveryId, out: false, kind: 'text', text: textVal });
       if (activeRoute !== c.routeId) c.unread = (c.unread || 0) + 1;
-      await sendEnvelope(c, { type: 'receipt', target: msg.deliveryId }).catch(() => undefined);
+      await sendEnvelope(c, { type: 'receipt', target: msg.deliveryId || frame.deliveryId }).catch(() => undefined);
     } else if (msg.type === 'receipt') {
-      const m = (c.messages || []).find((x) => x.id === msg.target);
+      const targetId = msg.target || msg.body;
+      const m = (c.messages || []).find((x) => x.id === targetId);
       if (m) m.status = 'delivered';
     } else if (msg.type === 'profile') {
-      c.peerName = String(msg.displayName || '').slice(0, 48);
-      c.peerPhoto = String(msg.photoDataUri || '');
+      let p = msg;
+      if (typeof msg.body === 'string' && msg.body.startsWith('{')) {
+        try { p = JSON.parse(msg.body); } catch {}
+      }
+      c.peerName = String(p.displayName || '').slice(0, 48);
+      c.peerPhoto = String(p.photoDataUri || '');
     } else if (msg.type === 'blob') {
       await receiveEncryptedBlob(c, msg);
     } else if (msg.type === 'call') {
-      await handleCallSignal(c, msg);
+      let cs = msg;
+      if (typeof msg.body === 'string' && msg.body.startsWith('{')) {
+        try { cs = { ...msg, ...JSON.parse(msg.body) }; } catch {}
+      }
+      await handleCallSignal(c, cs);
     }
     saveState();
     renderApp();
@@ -496,19 +652,96 @@
   // ---- Independent Pairing (QR + SRY-XXXXX-XXXXX Seyru ID + full SEYRU2 link) ----
   function resetPairModal(msg = '') {
     clearInterval(pairTimer);
-    if (pairSession && !pairSession.done) {
-      api(`/v1/invites/${pairSession.inviteId}/cancel`, {
-        method: 'POST',
-        bearer: pairSession.route.readCapability,
-        body: { routeId: pairSession.route.routeId },
-      }).catch(() => undefined);
-    }
     pairSession = null;
-    $('pair-start').hidden = false;
-    $('pair-waiting').hidden = true;
-    $('pair-compare').hidden = true;
-    $('btn-pair-cancel').hidden = true;
-    $('pair-status').textContent = msg;
+    if ($('pair-status')) $('pair-status').textContent = msg;
+    if ($('pair-input')) $('pair-input').value = '';
+  }
+
+  async function openPairModal() {
+    resetPairModal();
+    $('dlg-pair').showModal();
+    try {
+      const h = await ensurePermanentHandle();
+      if (h) {
+        $('pair-short-code').textContent = h.code;
+        drawQr($('pair-qr'), `SEYRU3.${h.code}`);
+      }
+    } catch {
+      $('pair-short-code').textContent = 'Offline';
+      $('pair-status').textContent = 'Could not register your permanent ID. Check your connection.';
+    }
+  }
+
+  async function addByPermanentId(rawOverride) {
+    const raw = extractInviteInput(typeof rawOverride === 'string' ? rawOverride : $('pair-input').value);
+    const withoutPrefix = raw.startsWith('SEYRU3.') ? raw.slice(7) : raw;
+    const core = normalizeShortId(withoutPrefix);
+    if (!core) {
+      $('pair-status').textContent = 'Enter a valid Seyru ID (like SRY-7K4M9-P2X8Q).';
+      return;
+    }
+    $('pair-status').textContent = 'Adding contact…';
+    try {
+      const h = await ensurePermanentHandle();
+      if (h && core === h.core) {
+        $('pair-status').textContent = 'That is your own Seyru ID.';
+        return;
+      }
+      const codeDigestHex = await sha256Hex(`seyru-handle-v1|${core}`);
+      const found = await api('/v1/handles/lookup', {
+        method: 'POST',
+        body: { codeDigestHex },
+      });
+      const handleKey = await sha256(`seyru-handle-key-v1|${core}`);
+      const card = await openJson(handleKey, found.cardEnc);
+      const myRoute = await createLocalRoute(state.mode || 'standard');
+      const shared = await deriveCrossSharedKey(h.privJwk, h.pubB64, card.pubB64);
+      const contact = {
+        routeId: myRoute.routeId,
+        readCapability: myRoute.readCapability,
+        writeCapability: myRoute.writeCapability,
+        peerRouteId: card.routeId,
+        peerWriteCap: card.writeCap,
+        peerPubB64: card.pubB64,
+        sharedKeyB64: b64(shared),
+        xpair: true,
+        alias: 'New contact',
+        peerName: '',
+        peerPhoto: '',
+        afterSeq: 0,
+        messages: [],
+      };
+      const knockInner = {
+        type: 'xpair',
+        routeId: myRoute.routeId,
+        writeCap: myRoute.writeCapability,
+        pubB64: h.pubB64,
+        name: state.profile.shareName && state.profile.displayName ? state.profile.displayName : 'New contact',
+      };
+      const knockWire = b64(enc.encode(JSON.stringify({ xp: 1, fromPub: h.pubB64, ct: await sealJson(shared, knockInner) })));
+      await api('/v1/envelopes', {
+        method: 'POST',
+        bearer: card.writeCap,
+        body: { routeId: card.routeId, deliveryId: randHex(16), payloadBase64: knockWire, liveOnly: false, wakeKind: 'message' },
+      });
+      state.contacts.push(contact);
+      activeRoute = contact.routeId;
+      saveState();
+      $('dlg-pair').close();
+      toast('Contact added!');
+      connectMux();
+      renderApp();
+      await sendEnvelope(contact, {
+        type: 'profile',
+        displayName: state.profile.shareName ? state.profile.displayName : '',
+        photoDataUri: state.profile.sharePhoto ? state.profile.photoDataUri : '',
+      }).catch(() => undefined);
+    } catch (err) {
+      const m = err && err.message ? err.message : '';
+      if (m.includes('404')) $('pair-status').textContent = 'Seyru ID not found. Double-check and try again.';
+      else if (m.includes('429')) $('pair-status').textContent = 'Too many attempts. Wait a few seconds.';
+      else $('pair-status').textContent = 'Could not add contact. Check your connection.';
+    }
   }
 
   async function computeSafetyCode(inviteId, role, mine, peerSealed) {
@@ -896,12 +1129,12 @@
       };
       saveState();
       renderApp();
+      void ensurePermanentHandle().catch(() => undefined);
       connectMux();
     };
 
-    $('btn-add-contact').onclick = () => { resetPairModal(); $('dlg-pair').showModal(); };
-    $('btn-pair-create').onclick = startCreateInvite;
-    $('btn-pair-redeem').onclick = () => startRedeemInvite();
+    $('btn-add-contact').onclick = () => { void openPairModal(); };
+    $('btn-pair-redeem').onclick = () => { void addByPermanentId(); };
     $('btn-pair-qr-file').onclick = () => $('pair-qr-file').click();
     $('pair-qr-file').onchange = async () => {
       const file = $('pair-qr-file').files?.[0];
@@ -916,20 +1149,17 @@
         const det = new BarcodeDetector({ formats: ['qr_code'] });
         const codes = await det.detect(bmp);
         bmp.close?.();
-        const found = codes.find((c) => c.rawValue && c.rawValue.includes('SEYRU2.'));
+        const found = codes.find((c) => c.rawValue && (c.rawValue.includes('SEYRU3.') || c.rawValue.includes('SRY-')));
         if (!found) {
           $('pair-status').textContent = 'No Seyru QR code found in that image.';
           return;
         }
-        await startRedeemInvite(found.rawValue);
+        await addByPermanentId(found.rawValue);
       } catch {
         $('pair-status').textContent = 'Could not read QR photo — paste the Seyru ID instead.';
       }
     };
-    $('btn-pair-confirm').onclick = confirmPair;
-    $('btn-pair-cancel').onclick = () => resetPairModal('Pairing cancelled.');
     $('btn-copy-id').onclick = () => navigator.clipboard?.writeText($('pair-short-code').textContent).then(() => toast('Seyru ID copied'));
-    $('btn-copy-link').onclick = () => pairSession && navigator.clipboard?.writeText(pairSession.ticket).then(() => toast('Invite link copied'));
     $('btn-back-list').onclick = () => { activeRoute = null; renderApp(); };
 
     $('btn-send').onclick = async () => {
@@ -1049,14 +1279,22 @@
       $('dlg-profile').close();
       toast('Profile saved & synced');
     };
-    $('btn-erase-all').onclick = () => {
+    $('btn-erase-all').onclick = async () => {
+      if (state?.handle?.inboxRouteId && state.handle.inboxReadCap && state.handle.ownerSecret) {
+        const codeDigestHex = await sha256Hex(`seyru-handle-v1|${state.handle.core}`);
+        await api('/v1/handles', {
+          method: 'DELETE',
+          bearer: state.handle.inboxReadCap,
+          body: { routeId: state.handle.inboxRouteId, codeDigestHex, ownerSecret: state.handle.ownerSecret },
+        }).catch(() => undefined);
+      }
       localStorage.removeItem(STORE_KEY);
       state = null;
       activeRoute = null;
       if (mux) { try { mux.close(); } catch {} }
       $('dlg-profile').close();
       renderApp();
-      toast('Local identity erased');
+      toast('Local identity & Seyru ID erased');
     };
 
     $('btn-call-audio').onclick = () => startCall(false);
@@ -1092,7 +1330,17 @@
 
   // Expose minimal pure helpers for automated testing
   if (typeof globalThis !== 'undefined') {
-    globalThis.__seyruWeb = { normalizeShortId, deriveFromShortCode, sealJson, openJson, tuneSdp, newShortId, drawQr };
+    globalThis.__seyruWeb = {
+      normalizeShortId,
+      deriveFromShortCode,
+      deriveCrossSharedKey,
+      generateP256Pair,
+      sealJson,
+      openJson,
+      tuneSdp,
+      newShortId,
+      drawQr,
+    };
   }
 
   if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
@@ -1102,13 +1350,19 @@
     state = loadState();
     wire();
     renderApp();
-    if (state) connectMux();
+    if (state) {
+      void ensurePermanentHandle().catch(() => undefined);
+      connectMux();
+    }
   } else if (typeof document !== 'undefined') {
     document.addEventListener('DOMContentLoaded', () => {
       state = loadState();
       wire();
       renderApp();
-      if (state) connectMux();
+      if (state) {
+      void ensurePermanentHandle().catch(() => undefined);
+      connectMux();
+    }
     });
   }
 })();

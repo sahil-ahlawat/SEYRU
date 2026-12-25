@@ -71,4 +71,27 @@ test('Standalone PWA crypto, Seyru ID derivation, and low-bandwidth SDP tuning w
   assert.equal(bgRects, 1);
   assert.ok(darkRects > 100, `Expected >100 QR dark modules drawn, got ${darkRects}`);
   assert.ok(mockCanvas.width >= 150 && mockCanvas.height === mockCanvas.width);
+
+  // 5. Cross-platform ECDH P-256 + HKDF-SHA256 shared key is symmetric and seals/opens cleanly
+  const alice = await api.generateP256Pair();
+  const bob = await api.generateP256Pair();
+  const keyA = await api.deriveCrossSharedKey(alice.privJwk, alice.pubB64, bob.pubB64);
+  const keyB = await api.deriveCrossSharedKey(bob.privJwk, bob.pubB64, alice.pubB64);
+  assert.equal(keyA.length, 32);
+  assert.equal(Buffer.from(keyA).toString('hex'), Buffer.from(keyB).toString('hex'));
+  const knock = await api.sealJson(keyA, { type: 'xpair', routeId: 'a'.repeat(32), name: 'Alice' });
+  const receivedKnock = await api.openJson(keyB, knock);
+  assert.equal(receivedKnock.type, 'xpair');
+  assert.equal(receivedKnock.name, 'Alice');
+
+  // 6. Permanent QR payload (SEYRU3.SRY-XXXXX-XXXXX) renders cleanly and compactly
+  let qr3Dark = 0;
+  const drew3 = api.drawQr({
+    width: 0,
+    height: 0,
+    style: {},
+    getContext: () => ({ fillStyle: '', fillRect() { if (this.fillStyle !== '#ffffff') qr3Dark += 1; } }),
+  }, 'SEYRU3.SRY-7K4M9-P2X8Q');
+  assert.equal(drew3, true);
+  assert.ok(qr3Dark > 50);
 });

@@ -25,3 +25,9 @@ var InviteShortCodesUpSQL string
 
 //go:embed 004_invite_short_codes.down.sql
 var InviteShortCodesDownSQL string
+
+//go:embed 005_identity_handles.up.sql
+var IdentityHandlesUpSQL string
+
+//go:embed 005_identity_handles.down.sql
+var IdentityHandlesDownSQL string

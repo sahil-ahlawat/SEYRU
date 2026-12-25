@@ -96,6 +96,10 @@ func (s *Server) PublicRouter() http.Handler {
 		r.Post("/invites/{inviteId}/status", s.handleConfirmInvite)
 		r.Post("/invites/{inviteId}/cancel", s.handleConfirmInvite)
 
+		r.Post("/handles", s.handleUpsertHandle)
+		r.Post("/handles/lookup", s.handleLookupHandle)
+		r.Delete("/handles", s.handleDeleteHandle)
+
 		r.Post("/envelopes", s.handlePostEnvelope)
 		r.Get("/stream", s.handleStream)
 		r.Get("/mux", s.handleMux)
@@ -476,6 +480,120 @@ func (s *Server) handleLookupInvite(w http.ResponseWriter, r *http.Request) {
 		"inviteId":     inviteID,
 		"expiresAtUtc": expStr,
 	})
+}
+
+func (s *Server) handleUpsertHandle(w http.ResponseWriter, r *http.Request) {
+	tok, ok := auth.ParseBearer(r.Header.Get("Authorization"))
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var req struct {
+		RouteID        string `json:"routeId"`
+		CodeDigestHex  string `json:"codeDigestHex"`
+		OwnerDigestHex string `json:"ownerDigestHex"`
+		CardEnc        string `json:"cardEnc"`
+	}
+	if !readBoundedJSON(w, r, 4096, &req) {
+		return
+	}
+	now := time.Now().UTC()
+	route, err := s.store.GetRoute(r.Context(), req.RouteID, now)
+	if err != nil || !auth.VerifyTokenDigest(s.cfg.CapabilityHMAC, tok, route.ReadDigest) {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	codeDigest, err1 := hex.DecodeString(strings.TrimSpace(req.CodeDigestHex))
+	ownerDigest, err2 := hex.DecodeString(strings.TrimSpace(req.OwnerDigestHex))
+	if err1 != nil || len(codeDigest) != 32 || err2 != nil || len(ownerDigest) != 32 ||
+		req.CardEnc == "" || len(req.CardEnc) > 2048 {
+		writeErr(w, http.StatusBadRequest, "invalid_handle_payload")
+		return
+	}
+	h := store.IdentityHandle{
+		CodeDigest:   codeDigest,
+		InboxRouteID: req.RouteID,
+		OwnerDigest:  ownerDigest,
+		CardEnc:      req.CardEnc,
+		CreatedAtUTC: now.Format(time.RFC3339Nano),
+	}
+	if err := s.store.UpsertIdentityHandle(r.Context(), h); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeErr(w, http.StatusConflict, "handle_taken")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "handle_save_failed")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"registered": true, "createdAtUtc": h.CreatedAtUTC})
+}
+
+func (s *Server) handleLookupHandle(w http.ResponseWriter, r *http.Request) {
+	ip := s.clientIP(r)
+	now := time.Now().UTC()
+	allowed, err := s.store.CheckRateLimit(r.Context(), "handle_lookup:"+ip, 60, 1.0, now)
+	if err != nil || !allowed {
+		w.Header().Set("Retry-After", "15")
+		writeErr(w, http.StatusTooManyRequests, "rate_limited")
+		return
+	}
+	var req struct {
+		CodeDigestHex string `json:"codeDigestHex"`
+	}
+	if !readBoundedJSON(w, r, 1024, &req) {
+		return
+	}
+	codeDigest, err := hex.DecodeString(strings.TrimSpace(req.CodeDigestHex))
+	if err != nil || len(codeDigest) != 32 {
+		writeErr(w, http.StatusBadRequest, "invalid_code_digest")
+		return
+	}
+	h, err := s.store.LookupIdentityHandle(r.Context(), codeDigest)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "handle_not_found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{
+		"cardEnc":      h.CardEnc,
+		"createdAtUtc": h.CreatedAtUTC,
+	})
+}
+
+func (s *Server) handleDeleteHandle(w http.ResponseWriter, r *http.Request) {
+	tok, ok := auth.ParseBearer(r.Header.Get("Authorization"))
+	if !ok {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	var req struct {
+		RouteID       string `json:"routeId"`
+		CodeDigestHex string `json:"codeDigestHex"`
+		OwnerSecret   string `json:"ownerSecret"`
+	}
+	if !readBoundedJSON(w, r, 2048, &req) {
+		return
+	}
+	now := time.Now().UTC()
+	route, err := s.store.GetRoute(r.Context(), req.RouteID, now)
+	if err != nil || !auth.VerifyTokenDigest(s.cfg.CapabilityHMAC, tok, route.ReadDigest) {
+		writeErr(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	codeDigest, err := hex.DecodeString(strings.TrimSpace(req.CodeDigestHex))
+	if err != nil || len(codeDigest) != 32 || req.OwnerSecret == "" {
+		writeErr(w, http.StatusBadRequest, "invalid_handle_delete")
+		return
+	}
+	sum := sha256.Sum256([]byte(req.OwnerSecret))
+	if err := s.store.DeleteIdentityHandle(r.Context(), codeDigest, req.RouteID, sum[:]); err != nil {
+		if errors.Is(err, store.ErrUnauthorized) {
+			writeErr(w, http.StatusUnauthorized, "unauthorized")
+			return
+		}
+		writeErr(w, http.StatusNotFound, "handle_not_found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"deleted": true})
 }
 
 func (s *Server) handleRedeemInvite(w http.ResponseWriter, r *http.Request) {

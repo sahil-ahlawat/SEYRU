@@ -198,7 +198,7 @@ public final class SeyruCameraGuard: NSObject, AVCaptureVideoDataOutputSampleBuf
             let qr = VNDetectBarcodesRequest()
             qr.symbologies = [.qr]
             try? VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up).perform([qr])
-            if let value = qr.results?.first?.payloadStringValue, value.hasPrefix("SEYRU2."), value.utf8.count <= 200 {
+            if let value = qr.results?.first?.payloadStringValue, (value.hasPrefix("SEYRU2.") || value.hasPrefix("SEYRU3.")), value.utf8.count <= 220 {
                 finishScan(value)
             }
             if scanningRear || activeGeneration == 0 { return }
@@ -221,8 +221,8 @@ public final class SeyruCameraGuard: NSObject, AVCaptureVideoDataOutputSampleBuf
         qr.symbologies = [.qr]
         try? VNImageRequestHandler(cgImage: cgImage, orientation: .up).perform([qr])
         if let value = qr.results?.first?.payloadStringValue,
-           value.hasPrefix("SEYRU2."),
-           value.utf8.count <= 200 {
+           (value.hasPrefix("SEYRU2.") || value.hasPrefix("SEYRU3.")),
+           value.utf8.count <= 220 {
             return value
         }
         return nil

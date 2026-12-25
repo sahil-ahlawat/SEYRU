@@ -147,6 +147,129 @@ export class SeyruSyncCoordinator {
     return this.gateway.createRoute(owner, mode);
   }
 
+  /**
+   * Ensures this identity has ONE permanent, non-expiring Seyru ID (SRY-XXXXX-XXXXX)
+   * registered on the relay so friends on Android, iOS, or PWA can add you anytime.
+   */
+  async ensurePermanentHandle(
+    mode: ProtectionMode,
+    generation: number,
+  ): Promise<{ code: string; qrPayload: string; qrBase64: string }> {
+    const raw = await this.bridge.pairDevice('xp_get', '{}', generation);
+    const info = JSON.parse(raw) as {
+      code: string;
+      codeDigestHex: string;
+      ownerDigestHex: string;
+      inboxRouteId: string;
+      inboxReadCap: string;
+      inboxWriteCap: string;
+      registered: boolean;
+    };
+    let inboxRouteId = info.inboxRouteId;
+    let inboxReadCap = info.inboxReadCap;
+    let inboxWriteCap = info.inboxWriteCap;
+    if (!inboxRouteId || !inboxReadCap || !inboxWriteCap || !info.registered) {
+      if (!inboxRouteId || !inboxReadCap || !inboxWriteCap) {
+        const route = await this.issuePairRoute(mode, generation);
+        inboxRouteId = route.routeId;
+        inboxReadCap = route.readCapability;
+        inboxWriteCap = route.writeCapability;
+      }
+      const saveRaw = await this.bridge.pairDevice(
+        'xp_save_inbox',
+        JSON.stringify({
+          routeId: inboxRouteId,
+          readCap: inboxReadCap,
+          writeCap: inboxWriteCap,
+          registered: true,
+        }),
+        generation,
+      );
+      const saved = JSON.parse(saveRaw) as {
+        codeDigestHex: string;
+        ownerDigestHex: string;
+        cardEnc: string;
+      };
+      await this.gateway.upsertHandle(
+        inboxReadCap,
+        inboxRouteId,
+        saved.codeDigestHex,
+        saved.ownerDigestHex,
+        saved.cardEnc,
+      );
+      await this.refreshSubscriptions(generation).catch(() => undefined);
+    }
+    const qrPayload = `SEYRU3.${info.code}`;
+    const qrBase64 = await this.bridge.pairDevice('qr', JSON.stringify({ text: qrPayload }), generation);
+    return { code: info.code, qrPayload, qrBase64 };
+  }
+
+  /**
+   * Adds ANY Seyru user (Android, iOS, or standalone PWA) using their permanent Seyru ID.
+   * Works in 1 tap even when the other person is offline — sends an E2EE knock envelope.
+   */
+  async addContactByPermanentId(
+    rawCode: string,
+    mode: ProtectionMode,
+    generation: number,
+  ): Promise<string> {
+    const digRaw = await this.bridge.pairDevice('xp_code_digest', JSON.stringify({ code: rawCode }), generation);
+    const { code, codeDigestHex } = JSON.parse(digRaw) as { code: string; codeDigestHex: string };
+    const found = await this.gateway.lookupHandle(codeDigestHex);
+    const cardRaw = await this.bridge.pairDevice(
+      'xp_open_card',
+      JSON.stringify({ code, cardEnc: found.cardEnc }),
+      generation,
+    );
+    const card = JSON.parse(cardRaw) as { routeId: string; writeCap: string; pubB64: string };
+    const myRoute = await this.issuePairRoute(mode, generation);
+    const addRaw = await this.bridge.pairDevice(
+      'xp_add_contact',
+      JSON.stringify({
+        peerRouteId: card.routeId,
+        peerWriteCap: card.writeCap,
+        peerPubB64: card.pubB64,
+        localRouteId: myRoute.routeId,
+        localReadCap: myRoute.readCapability,
+        localWriteCap: myRoute.writeCapability,
+        alias: 'New contact',
+        mode,
+      }),
+      generation,
+    );
+    const added = JSON.parse(addRaw) as {
+      routeId: string;
+      peerRouteId: string;
+      peerWriteCap: string;
+      knockEnvelopeBase64: string;
+    };
+    const deliveryId = generateDeliveryId();
+    await this.gateway.postEnvelope(
+      added.peerWriteCap,
+      added.peerRouteId,
+      deliveryId,
+      added.knockEnvelopeBase64,
+      false,
+      'message',
+    );
+    await this.refreshSubscriptions(generation).catch(() => undefined);
+    return added.routeId;
+  }
+
+  async deletePermanentHandle(generation: number): Promise<void> {
+    try {
+      const raw = await this.bridge.pairDevice('xp_delete_info', '{}', generation);
+      if (!raw) return;
+      const info = JSON.parse(raw) as { routeId: string; codeDigestHex: string; ownerSecret: string };
+      if (!info.routeId || !info.codeDigestHex || !info.ownerSecret) return;
+      const readCap = this.routeReadCaps.get(info.routeId);
+      if (!readCap) return;
+      await this.gateway.deleteHandle(readCap, info.routeId, info.codeDigestHex, info.ownerSecret);
+    } catch {
+      // Best-effort cleanup before local wipe.
+    }
+  }
+
   async refreshSubscriptions(generation: number): Promise<void> {
     this.activeGeneration = generation;
     const subs = await this.bridge.getMuxSubscriptions(generation);

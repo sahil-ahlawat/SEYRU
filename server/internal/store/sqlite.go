@@ -1682,3 +1682,86 @@ func (s *SQLiteStore) CancelInvite(ctx context.Context, id, route string) error 
 	}
 	return nil
 }
+
+type IdentityHandle struct {
+	CodeDigest   []byte
+	InboxRouteID string
+	OwnerDigest  []byte
+	CardEnc      string
+	CreatedAtUTC string
+}
+
+// UpsertIdentityHandle registers a permanent zero-knowledge Seyru ID handle (no expiry)
+// and pins the associated inbox route's expiration far in the future so the handle stays live
+// until explicitly deleted with ownerSecret / identity erase.
+func (s *SQLiteStore) UpsertIdentityHandle(ctx context.Context, h IdentityHandle) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var existingRoute string
+	var existingOwner []byte
+	err = tx.QueryRowContext(ctx, `SELECT inbox_route_id, owner_digest FROM identity_handles WHERE code_digest = ?`, h.CodeDigest).
+		Scan(&existingRoute, &existingOwner)
+	if err == nil {
+		if existingRoute != h.InboxRouteID || !constantTimeEqualBytes(existingOwner, h.OwnerDigest) {
+			return ErrConflict
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE identity_handles SET card_enc = ? WHERE code_digest = ?`, h.CardEnc, h.CodeDigest); err != nil {
+			return err
+		}
+	} else if errors.Is(err, sql.ErrNoRows) {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO identity_handles(code_digest, inbox_route_id, owner_digest, card_enc, created_at_utc)
+			VALUES(?, ?, ?, ?, ?)`,
+			h.CodeDigest, h.InboxRouteID, h.OwnerDigest, h.CardEnc, h.CreatedAtUTC,
+		); err != nil {
+			return err
+		}
+	} else {
+		return err
+	}
+	// Keep permanent handle's inbox route alive (10 years) until user erases their identity.
+	farFuture := time.Now().UTC().Add(10 * 365 * 24 * time.Hour).Format(time.RFC3339Nano)
+	if _, err := tx.ExecContext(ctx, `UPDATE routes SET expires_at_utc = ? WHERE route_id = ?`, farFuture, h.InboxRouteID); err != nil {
+		return err
+	}
+	s.cache.invalidateRoute(h.InboxRouteID)
+	return tx.Commit()
+}
+
+func (s *SQLiteStore) LookupIdentityHandle(ctx context.Context, codeDigest []byte) (IdentityHandle, error) {
+	var h IdentityHandle
+	err := s.reader().QueryRowContext(ctx, `
+		SELECT code_digest, inbox_route_id, owner_digest, card_enc, created_at_utc
+		FROM identity_handles WHERE code_digest = ?`, codeDigest,
+	).Scan(&h.CodeDigest, &h.InboxRouteID, &h.OwnerDigest, &h.CardEnc, &h.CreatedAtUTC)
+	if errors.Is(err, sql.ErrNoRows) {
+		return IdentityHandle{}, ErrNotFound
+	}
+	return h, err
+}
+
+func (s *SQLiteStore) DeleteIdentityHandle(ctx context.Context, codeDigest []byte, routeID string, ownerDigest []byte) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	var existingRoute string
+	var existingOwner []byte
+	err := s.db.QueryRowContext(ctx, `SELECT inbox_route_id, owner_digest FROM identity_handles WHERE code_digest = ?`, codeDigest).
+		Scan(&existingRoute, &existingOwner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if existingRoute != routeID || !constantTimeEqualBytes(existingOwner, ownerDigest) {
+		return ErrUnauthorized
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM identity_handles WHERE code_digest = ?`, codeDigest)
+	return err
+}

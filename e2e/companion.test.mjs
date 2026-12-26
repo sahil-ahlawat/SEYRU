@@ -9,6 +9,7 @@ const file = (name) => readFileSync(new URL('../server/internal/api/web/' + name
 test('Standalone PWA crypto, Seyru ID derivation, and low-bandwidth SDP tuning work without any phone link', async () => {
   const ctx = vm.createContext({
     crypto: webcrypto,
+    Blob,
     TextEncoder,
     TextDecoder,
     atob,
@@ -142,4 +143,20 @@ test('Standalone PWA crypto, Seyru ID derivation, and low-bandwidth SDP tuning w
   assert.ok(sw.includes("addEventListener('notificationclick'"), 'SW must handle notificationclick');
   assert.ok(!js.includes("'Opened and cleared'"), 'view-once must NOT auto-delete on timer before opened');
   assert.ok(js.includes('Tap to view'), 'view-once must wait for explicit tap');
+
+  // 11. Bulletproof media persistence & seamless recovery (ArrayBuffer records, no broken icons, retry)
+  assert.equal(api.decodeStoredMediaRecord(null), null);
+  const ab = new Uint8Array([1, 2, 3, 4]).buffer;
+  const decoded = api.decodeStoredMediaRecord({ v: 2, buf: ab, mime: 'image/png' });
+  assert.equal(decoded.size, 4);
+  assert.equal(decoded.type, 'image/png');
+  assert.equal(api.formatFileSize(512), '512 B');
+  assert.equal(api.formatFileSize(2048), '2 KB');
+  assert.equal(api.formatFileSize(2 * 1024 * 1024), '2.0 MB');
+  assert.ok(js.includes('navigator.storage.persist'), 'should request persistent storage');
+  assert.ok(js.includes('img.onerror = recoverOnce'), 'images must recover gracefully instead of showing broken icon');
+  assert.ok(js.includes('retryPendingBlobDownload'), 'transient media download failures must be retryable');
+  assert.ok(js.includes('retryFailedMediaUpload'), 'failed media uploads must be retryable');
+  assert.ok(html.includes('id="btn-lightbox-delete"'), 'lightbox must support media deletion');
+  assert.ok(html.includes('id="attach-thumb"'), 'attachment preview must show thumbnail');
 });

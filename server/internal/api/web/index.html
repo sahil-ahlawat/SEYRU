@@ -84,9 +84,17 @@
       <div id="messages" class="messages" role="log" aria-label="Messages"></div>
 
       <div id="attach-preview" class="attach-preview" hidden>
-        <span id="attach-label"></span>
-        <label class="tiny"><input id="attach-once" type="checkbox"> View once</label>
-        <button id="attach-cancel" class="icon-circle sm" aria-label="Cancel attachment">×</button>
+        <div class="attach-meta">
+          <img id="attach-thumb" class="attach-thumb" alt="" hidden>
+          <div class="attach-text">
+            <span id="attach-label"></span>
+            <small id="attach-sub" class="tiny">Ready to send · Encrypted</small>
+          </div>
+        </div>
+        <div class="attach-controls">
+          <label class="once-pill"><input id="attach-once" type="checkbox"><span>View once</span></label>
+          <button id="attach-cancel" class="icon-circle sm" aria-label="Cancel attachment">×</button>
+        </div>
       </div>
 
       <div class="composer">
@@ -198,6 +206,9 @@
     </div>
     <div class="lightbox-actions">
       <a id="lightbox-download" class="outline sm lightbox-dl" download>Save</a>
+      <button id="btn-lightbox-delete" class="icon-circle danger sm" aria-label="Delete media" title="Delete" hidden>
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+      </button>
       <button id="btn-lightbox-close" class="icon-circle" aria-label="Close media viewer">×</button>
     </div>
   </div>

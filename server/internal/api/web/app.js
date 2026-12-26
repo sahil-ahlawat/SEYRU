@@ -56,18 +56,43 @@
     return mediaDbPromise;
   }
 
-  async function idbPutBlob(id, blob) {
+  async function idbPutBlob(id, blob, meta = {}) {
     if (!id || !blob) return;
     const db = await openMediaDb();
     if (!db) return;
+    let buf = null;
+    try {
+      buf = await blob.arrayBuffer();
+    } catch {
+      return;
+    }
+    const record = {
+      v: 2,
+      buf,
+      mime: meta.mime || blob.type || 'application/octet-stream',
+      name: meta.name || 'file',
+      size: buf.byteLength,
+      ts: Date.now(),
+    };
     await new Promise((resolve) => {
       try {
         const tx = db.transaction('blobs', 'readwrite');
-        tx.objectStore('blobs').put(blob, id);
+        tx.objectStore('blobs').put(record, id);
         tx.oncomplete = () => resolve();
         tx.onerror = () => resolve();
       } catch { resolve(); }
     });
+  }
+
+  function decodeStoredMediaRecord(rec) {
+    if (!rec) return null;
+    if (typeof Blob !== 'undefined' && rec instanceof Blob) return rec;
+    if (rec && rec.buf) {
+      try {
+        return new Blob([rec.buf], { type: rec.mime || 'application/octet-stream' });
+      } catch { return null; }
+    }
+    return null;
   }
 
   async function idbGetBlob(id) {
@@ -78,10 +103,25 @@
       try {
         const tx = db.transaction('blobs', 'readonly');
         const req = tx.objectStore('blobs').get(id);
-        req.onsuccess = () => resolve(req.result || null);
+        req.onsuccess = () => resolve(decodeStoredMediaRecord(req.result));
         req.onerror = () => resolve(null);
       } catch { resolve(null); }
     });
+  }
+
+  function requestPersistentStorage() {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
+        void navigator.storage.persist().catch(() => undefined);
+      }
+    } catch {}
+  }
+
+  function formatFileSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${Math.ceil(n / 1024)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
   }
 
   async function idbDeleteBlob(id) {
@@ -281,7 +321,17 @@
       stage.append(img);
     }
     activeLightbox = { once, message, contact };
+    const delBtn = $('btn-lightbox-delete');
+    if (delBtn) delBtn.hidden = Boolean(once || !message || !contact);
     if (!dlg.open) dlg.showModal();
+  }
+
+  async function deleteMessage(c, m) {
+    if (!c || !m) return;
+    if (m.kind === 'media' && m.id) await idbDeleteBlob(m.id);
+    c.messages = (c.messages || []).filter((x) => x.id !== m.id);
+    saveState();
+    renderApp();
   }
 
   async function closeLightbox() {
@@ -653,6 +703,84 @@
     $('chat-active').hidden = true;
   }
 
+  function buildMediaElement(c, m, url, slot) {
+    const mime = m.mime || '';
+    const isImg = mime.startsWith('image/');
+    const isVid = mime.startsWith('video/');
+    const isAud = mime.startsWith('audio/');
+    const mediaNoun = isImg ? 'photo' : isVid ? 'video' : isAud ? 'voice note' : 'file';
+
+    const showGone = () => {
+      slot.replaceChildren();
+      const ph = document.createElement('div');
+      ph.className = 'media-placeholder gone';
+      ph.textContent = m.unavailableReason || `This ${mediaNoun} is no longer stored in this browser`;
+      slot.append(ph);
+    };
+
+    const recoverOnce = (ev) => {
+      if (ev.target && ev.target.dataset.retried) {
+        showGone();
+        return;
+      }
+      if (ev.target) ev.target.dataset.retried = '1';
+      mediaObjectUrls.delete(m.id);
+      m.objectUrl = '';
+      void ensureMediaObjectUrl(m).then((fresh) => {
+        if (!fresh) {
+          showGone();
+          return;
+        }
+        slot.replaceChildren(buildMediaElement(c, m, fresh, slot));
+      });
+    };
+
+    if (isImg) {
+      const img = document.createElement('img');
+      img.className = 'media';
+      img.src = url;
+      img.alt = m.name || 'Photo';
+      img.title = 'Tap to view full screen';
+      img.onerror = recoverOnce;
+      img.onclick = () => openLightbox({ title: m.name || 'Photo', url: img.src, mime, name: m.name || 'photo.jpg', message: m, contact: c });
+      return img;
+    }
+    if (isAud) {
+      const audio = document.createElement('audio');
+      audio.controls = true;
+      audio.preload = 'metadata';
+      audio.src = url;
+      audio.onerror = recoverOnce;
+      return audio;
+    }
+    if (isVid) {
+      const wrap = document.createElement('div');
+      wrap.className = 'video-wrap';
+      const video = document.createElement('video');
+      video.controls = true;
+      video.playsInline = true;
+      video.preload = 'metadata';
+      video.src = url;
+      video.onerror = recoverOnce;
+      const expand = document.createElement('button');
+      expand.type = 'button';
+      expand.className = 'video-expand-btn';
+      expand.textContent = 'Full screen';
+      expand.onclick = () => {
+        video.pause();
+        openLightbox({ title: m.name || 'Video', url: video.src, mime, name: m.name || 'video.mp4', message: m, contact: c });
+      };
+      wrap.append(video, expand);
+      return wrap;
+    }
+    const a = document.createElement('a');
+    a.className = 'file-card';
+    a.href = url;
+    a.download = m.name || 'attachment';
+    a.textContent = `↓ ${m.name || 'Download file'}${m.size ? ` · ${formatFileSize(m.size)}` : ''}`;
+    return a;
+  }
+
   function renderMessages(c) {
     const box = $('messages');
     box.replaceChildren();
@@ -664,6 +792,8 @@
       return;
     }
     for (const m of c.messages || []) {
+      const wrap = document.createElement('div');
+      wrap.className = 'bubble-wrap ' + (m.out ? 'out' : 'in');
       const art = document.createElement('div');
       art.className = 'bubble' + (m.out ? ' out' : '');
       const body = document.createElement('div');
@@ -684,7 +814,13 @@
             icon.className = 'view-once-icon';
             icon.textContent = m.opened ? '✓' : '1';
             const lbl = document.createElement('span');
-            lbl.textContent = m.opened ? `View-once ${mediaNoun} · Opened` : `View-once ${mediaNoun} · Sent`;
+            lbl.textContent = m.opened
+              ? `View-once ${mediaNoun} · Opened`
+              : m.status === 'failed'
+                ? `View-once ${mediaNoun} · Upload failed`
+                : m.status === 'sending'
+                  ? `Sending view-once ${mediaNoun}…`
+                  : `View-once ${mediaNoun} · Sent`;
             card.append(icon, lbl);
           } else if (m.opened) {
             card.className = 'view-once-card opened';
@@ -695,18 +831,36 @@
             const lbl = document.createElement('span');
             lbl.textContent = 'Opened';
             card.append(icon, lbl);
+          } else if (m.unavailable) {
+            card.className = 'view-once-card opened';
+            card.disabled = true;
+            const icon = document.createElement('span');
+            icon.className = 'view-once-icon';
+            icon.textContent = '!';
+            const lbl = document.createElement('span');
+            lbl.textContent = m.unavailableReason || `View-once ${mediaNoun} expired`;
+            card.append(icon, lbl);
           } else {
             card.className = 'view-once-card tap';
             const icon = document.createElement('span');
             icon.className = 'view-once-icon';
             icon.textContent = '1';
             const lbl = document.createElement('span');
-            lbl.textContent = `View-once ${mediaNoun} · Tap to view`;
+            lbl.textContent = m.pendingBlob ? `View-once ${mediaNoun} · Tap to retry download` : `View-once ${mediaNoun} · Tap to view`;
             card.append(icon, lbl);
             card.onclick = async () => {
+              if (m.pendingBlob) {
+                card.disabled = true;
+                lbl.textContent = 'Downloading…';
+                await retryPendingBlobDownload(c, m);
+                return;
+              }
               const url = await ensureMediaObjectUrl(m);
               if (!url) {
-                toast('Media unavailable on this device.');
+                m.unavailable = true;
+                m.unavailableReason = `View-once ${mediaNoun} no longer stored here`;
+                saveState();
+                renderMessages(c);
                 return;
               }
               if (isImg || isVid) {
@@ -726,50 +880,59 @@
             };
           }
           body.append(card);
-        } else if (m.objectUrl) {
-          if (isImg) {
-            const img = document.createElement('img');
-            img.className = 'media';
-            img.src = m.objectUrl;
-            img.alt = m.name || 'Photo';
-            img.title = 'Tap to view full screen';
-            img.onclick = () => openLightbox({ title: m.name || 'Photo', url: m.objectUrl, mime, name: m.name || 'photo.jpg' });
-            body.append(img);
-          } else if (isAud) {
-            const audio = document.createElement('audio');
-            audio.controls = true;
-            audio.src = m.objectUrl;
-            body.append(audio);
-          } else if (isVid) {
-            const wrap = document.createElement('div');
-            wrap.className = 'video-wrap';
-            const video = document.createElement('video');
-            video.controls = true;
-            video.playsInline = true;
-            video.preload = 'metadata';
-            video.src = m.objectUrl;
-            const expand = document.createElement('button');
-            expand.type = 'button';
-            expand.className = 'video-expand-btn';
-            expand.textContent = 'Full screen';
-            expand.onclick = () => {
-              video.pause();
-              openLightbox({ title: m.name || 'Video', url: m.objectUrl, mime, name: m.name || 'video.mp4' });
-            };
-            wrap.append(video, expand);
-            body.append(wrap);
-          } else {
-            const a = document.createElement('a');
-            a.href = m.objectUrl;
-            a.download = m.name || 'attachment';
-            a.textContent = `Download ${m.name || 'file'}`;
-            body.append(a);
-          }
+        } else if (m.pendingBlob) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'media-placeholder error';
+          btn.textContent = `Download failed · Tap to retry ${mediaNoun}`;
+          btn.onclick = () => {
+            btn.disabled = true;
+            btn.textContent = 'Downloading…';
+            void retryPendingBlobDownload(c, m);
+          };
+          body.append(btn);
+        } else if (m.unavailable) {
+          const ph = document.createElement('div');
+          ph.className = 'media-placeholder gone';
+          ph.textContent = m.unavailableReason || `This ${mediaNoun} is no longer stored in this browser`;
+          body.append(ph);
         } else {
-          body.textContent = m.text || (isImg ? 'Loading photo…' : isVid ? 'Loading video…' : isAud ? 'Loading voice note…' : (m.name || 'Attachment'));
-          void ensureMediaObjectUrl(m).then((url) => {
-            if (url && activeRoute === c.routeId) renderMessages(c);
-          });
+          const slot = document.createElement('div');
+          slot.className = 'media-slot';
+          const cachedUrl = m.objectUrl || mediaObjectUrls.get(m.id) || '';
+          if (cachedUrl) {
+            m.objectUrl = cachedUrl;
+            slot.append(buildMediaElement(c, m, cachedUrl, slot));
+          } else {
+            const ph = document.createElement('div');
+            ph.className = 'media-placeholder';
+            ph.textContent = `Restoring ${mediaNoun}…`;
+            slot.append(ph);
+            const expectedRoute = c.routeId;
+            void ensureMediaObjectUrl(m).then((url) => {
+              if (activeRoute !== expectedRoute || !slot.isConnected) return;
+              if (!url) {
+                ph.className = 'media-placeholder gone';
+                ph.textContent = `This ${mediaNoun} is no longer stored in this browser`;
+                return;
+              }
+              slot.replaceChildren(buildMediaElement(c, m, url, slot));
+            });
+          }
+          body.append(slot);
+        }
+        if (m.out && m.status === 'sending' && m.progressText) {
+          const prog = document.createElement('div');
+          prog.className = 'media-progress';
+          prog.textContent = m.progressText;
+          body.append(prog);
+        } else if (m.out && m.status === 'failed') {
+          const retry = document.createElement('button');
+          retry.type = 'button';
+          retry.className = 'retry-link';
+          retry.textContent = 'Upload failed · Tap to retry';
+          retry.onclick = () => { void retryFailedMediaUpload(c, m); };
+          body.append(retry);
         }
       } else {
         body.textContent = m.text || '';
@@ -788,7 +951,15 @@
         meta.append(st);
       }
       art.append(body, meta);
-      box.append(art);
+      const del = document.createElement('button');
+      del.type = 'button';
+      del.className = 'bubble-del';
+      del.title = 'Delete message';
+      del.setAttribute('aria-label', 'Delete message');
+      del.textContent = '×';
+      del.onclick = () => { void deleteMessage(c, m); };
+      wrap.append(art, del);
+      box.append(wrap);
     }
     box.scrollTop = box.scrollHeight;
   }
@@ -1076,14 +1247,12 @@
     renderApp();
   }
 
-  async function sendEncryptedBlob(contact, fileOrBlob, name, mime, once = false) {
-    if (fileOrBlob.size > MAX_FILE_BYTES) {
-      toast('File exceeds 8 MB limit.');
-      return;
-    }
+  async function uploadEncryptedBlobForMessage(contact, fileOrBlob, msg) {
     const cek = crypto.getRandomValues(new Uint8Array(32));
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const aes = await deriveAesKeyFromRaw(cek);
+    msg.progressText = 'Encrypting…';
+    if (activeRoute === contact.routeId) renderMessages(contact);
     const buf = new Uint8Array(await fileOrBlob.arrayBuffer());
     const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aes, buf));
     const blobBytes = new Uint8Array(12 + ct.length);
@@ -1095,7 +1264,10 @@
       bearer: contact.peerWriteCap,
       body: { routeId: contact.peerRouteId, sizeBytes: blobBytes.length, sha256Expected: shaHex },
     });
+    const totalChunks = Math.ceil(blobBytes.length / CHUNK_BYTES);
     for (let offset = 0, idx = 0; offset < blobBytes.length; offset += CHUNK_BYTES, idx++) {
+      msg.progressText = `Uploading ${Math.min(99, Math.round((idx / Math.max(1, totalChunks)) * 100))}%…`;
+      if (activeRoute === contact.routeId) renderMessages(contact);
       const chunk = blobBytes.subarray(offset, Math.min(offset + CHUNK_BYTES, blobBytes.length));
       const res = await fetch(`${apiBase()}/v1/blobs/${created.blobId}/chunks/${idx}`, {
         method: 'PUT',
@@ -1105,72 +1277,150 @@
       if (!res.ok) throw new Error('Chunk upload failed');
     }
     await api(`/v1/blobs/${created.blobId}/finalize`, { method: 'POST', bearer: created.uploadToken });
-    const chunks = Math.ceil(blobBytes.length / CHUNK_BYTES);
-    const msgId = randHex(16);
     await sendEnvelope(contact, {
       type: 'blob',
       blobId: created.blobId,
       downloadToken: created.downloadToken,
       deleteToken: created.deleteToken,
       cekB64: b64(cek),
-      chunks,
-      mime: mime || 'application/octet-stream',
-      name: String(name || 'file').slice(0, 64),
-      once: Boolean(once),
-    }, false, 'message', msgId);
-    const url = URL.createObjectURL(fileOrBlob);
-    if (!once) {
-      await idbPutBlob(msgId, fileOrBlob);
-      mediaObjectUrls.set(msgId, url);
+      chunks: totalChunks,
+      mime: msg.mime || 'application/octet-stream',
+      name: String(msg.name || 'file').slice(0, 64),
+      once: Boolean(msg.once),
+    }, false, 'message', msg.id);
+  }
+
+  async function sendEncryptedBlob(contact, fileOrBlob, name, mime, once = false) {
+    if (fileOrBlob.size > MAX_FILE_BYTES) {
+      toast('File exceeds 8 MB limit.');
+      return;
     }
-    contact.messages = contact.messages || [];
-    contact.messages.push({
+    const msgId = randHex(16);
+    const safeMime = mime || 'application/octet-stream';
+    const safeName = String(name || 'file').slice(0, 64);
+    // Always persist bytes in IndexedDB (even temporarily for view-once retry until send succeeds).
+    await idbPutBlob(msgId, fileOrBlob, { mime: safeMime, name: safeName });
+    const url = once ? '' : URL.createObjectURL(fileOrBlob);
+    if (url) mediaObjectUrls.set(msgId, url);
+    const msg = {
       id: msgId,
       out: true,
       kind: 'media',
-      mime: mime || 'application/octet-stream',
-      name: String(name || 'file').slice(0, 64),
+      mime: safeMime,
+      name: safeName,
+      size: fileOrBlob.size,
       once: Boolean(once),
       opened: false,
-      objectUrl: once ? '' : url,
-      status: 'sent',
+      objectUrl: url,
+      status: 'sending',
+      progressText: 'Preparing…',
       ts: Date.now(),
-    });
+    };
+    contact.messages = contact.messages || [];
+    contact.messages.push(msg);
+    saveState();
+    renderApp();
+    try {
+      await uploadEncryptedBlobForMessage(contact, fileOrBlob, msg);
+      msg.status = 'sent';
+      delete msg.progressText;
+      if (once) await idbDeleteBlob(msgId);
+    } catch {
+      msg.status = 'failed';
+      delete msg.progressText;
+      toast('Upload failed — tap the message to retry.');
+    }
     saveState();
     renderApp();
   }
 
-  async function receiveEncryptedBlob(contact, msg) {
+  async function retryFailedMediaUpload(contact, msg) {
+    const blob = await idbGetBlob(msg.id);
+    if (!blob) {
+      toast('File bytes are no longer available to retry.');
+      return;
+    }
+    msg.status = 'sending';
+    msg.progressText = 'Retrying…';
+    saveState();
+    renderApp();
     try {
-      const parts = [];
-      let total = 0;
-      for (let i = 0; i < msg.chunks; i++) {
-        const res = await fetch(`${apiBase()}/v1/blobs/${msg.blobId}/chunks/${i}`, {
-          headers: { authorization: `Bearer ${msg.downloadToken}` },
-        });
-        if (!res.ok) return;
-        const arr = new Uint8Array(await res.arrayBuffer());
-        parts.push(arr);
-        total += arr.length;
+      await uploadEncryptedBlobForMessage(contact, blob, msg);
+      msg.status = 'sent';
+      delete msg.progressText;
+      if (msg.once) await idbDeleteBlob(msg.id);
+    } catch {
+      msg.status = 'failed';
+      delete msg.progressText;
+      toast('Retry failed. Check your connection.');
+    }
+    saveState();
+    renderApp();
+  }
+
+  async function fetchBlobBytesWithRetry(meta) {
+    let lastStatus = 0;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const parts = [];
+        let total = 0;
+        for (let i = 0; i < meta.chunks; i++) {
+          const res = await fetch(`${apiBase()}/v1/blobs/${meta.blobId}/chunks/${i}`, {
+            headers: { authorization: `Bearer ${meta.downloadToken}` },
+          });
+          if (!res.ok) {
+            lastStatus = res.status;
+            if (res.status === 404 || res.status === 410) {
+              const err = new Error('blob_expired');
+              err.status = res.status;
+              throw err;
+            }
+            throw new Error(`HTTP ${res.status}`);
+          }
+          const arr = new Uint8Array(await res.arrayBuffer());
+          parts.push(arr);
+          total += arr.length;
+        }
+        const joined = new Uint8Array(total);
+        let pos = 0;
+        for (const p of parts) { joined.set(p, pos); pos += p.length; }
+        return joined;
+      } catch (err) {
+        if (err && (err.status === 404 || err.status === 410)) throw err;
+        if (attempt < 2) await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+        else throw new Error(lastStatus ? `HTTP ${lastStatus}` : 'download_failed');
       }
-      const joined = new Uint8Array(total);
-      let pos = 0;
-      for (const p of parts) { joined.set(p, pos); pos += p.length; }
+    }
+    throw new Error('download_failed');
+  }
+
+  async function receiveEncryptedBlob(contact, msg) {
+    const msgId = msg.deliveryId || randHex(16);
+    const mime = msg.mime || 'application/octet-stream';
+    const name = msg.name || 'file';
+    const meta = {
+      blobId: msg.blobId,
+      downloadToken: msg.downloadToken,
+      deleteToken: msg.deleteToken,
+      cekB64: msg.cekB64,
+      chunks: msg.chunks,
+    };
+    contact.messages = contact.messages || [];
+    try {
+      const joined = await fetchBlobBytesWithRetry(meta);
       const aes = await deriveAesKeyFromRaw(fromB64(msg.cekB64));
       const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: joined.subarray(0, 12) }, aes, joined.subarray(12));
-      const mime = msg.mime || 'application/octet-stream';
       const blob = new Blob([pt], { type: mime });
-      const msgId = msg.deliveryId || randHex(16);
-      await idbPutBlob(msgId, blob);
+      await idbPutBlob(msgId, blob, { mime, name });
       const url = URL.createObjectURL(blob);
       mediaObjectUrls.set(msgId, url);
-      contact.messages = contact.messages || [];
       contact.messages.push({
         id: msgId,
         out: false,
         kind: 'media',
         mime,
-        name: msg.name || 'file',
+        name,
+        size: pt.byteLength,
         once: Boolean(msg.once),
         opened: false,
         objectUrl: msg.once ? '' : url,
@@ -1181,7 +1431,66 @@
         method: 'DELETE',
         headers: { authorization: `Bearer ${msg.deleteToken}` },
       }).catch(() => undefined);
-    } catch { toast('Could not decrypt received attachment.'); }
+    } catch (err) {
+      if (err && (err.status === 404 || err.status === 410)) {
+        contact.messages.push({
+          id: msgId,
+          out: false,
+          kind: 'media',
+          mime,
+          name,
+          once: Boolean(msg.once),
+          unavailable: true,
+          unavailableReason: 'Media expired before it could be downloaded',
+          ts: Date.now(),
+        });
+      } else {
+        contact.messages.push({
+          id: msgId,
+          out: false,
+          kind: 'media',
+          mime,
+          name,
+          once: Boolean(msg.once),
+          pendingBlob: meta,
+          ts: Date.now(),
+        });
+        toast('Could not download attachment — tap it to retry.');
+      }
+    }
+  }
+
+  async function retryPendingBlobDownload(contact, m) {
+    if (!m.pendingBlob) return;
+    const meta = m.pendingBlob;
+    try {
+      const joined = await fetchBlobBytesWithRetry(meta);
+      const aes = await deriveAesKeyFromRaw(fromB64(meta.cekB64));
+      const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: joined.subarray(0, 12) }, aes, joined.subarray(12));
+      const mime = m.mime || 'application/octet-stream';
+      const blob = new Blob([pt], { type: mime });
+      await idbPutBlob(m.id, blob, { mime, name: m.name || 'file' });
+      const url = URL.createObjectURL(blob);
+      mediaObjectUrls.set(m.id, url);
+      delete m.pendingBlob;
+      m.size = pt.byteLength;
+      m.objectUrl = m.once ? '' : url;
+      await sendEnvelope(contact, { type: 'receipt', target: m.id }).catch(() => undefined);
+      await fetch(`${apiBase()}/v1/blobs/${meta.blobId}`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${meta.deleteToken}` },
+      }).catch(() => undefined);
+    } catch (err) {
+      if (err && (err.status === 404 || err.status === 410)) {
+        delete m.pendingBlob;
+        m.unavailable = true;
+        m.unavailableReason = 'Media expired before it could be downloaded';
+      } else {
+        toast('Download failed again — check your connection.');
+      }
+    }
+    saveState();
+    renderApp();
   }
 
   // ---- Independent Pairing (QR + SRY-XXXXX-XXXXX Seyru ID + full SEYRU2 link) ----
@@ -1748,6 +2057,15 @@
     if ($('btn-lightbox-close')) {
       $('btn-lightbox-close').onclick = () => { void closeLightbox(); };
     }
+    if ($('btn-lightbox-delete')) {
+      $('btn-lightbox-delete').onclick = async () => {
+        const cur = activeLightbox;
+        if (!cur || !cur.contact || !cur.message) return;
+        await closeLightbox();
+        await deleteMessage(cur.contact, cur.message);
+        toast('Media deleted');
+      };
+    }
     if ($('dlg-media')) {
       $('dlg-media').addEventListener('cancel', (e) => { e.preventDefault(); void closeLightbox(); });
       $('dlg-media').addEventListener('click', (e) => {
@@ -1786,14 +2104,20 @@
     $('btn-copy-id').onclick = () => navigator.clipboard?.writeText($('pair-short-code').textContent).then(() => toast('Seyru ID copied'));
     $('btn-back-list').onclick = () => { activeRoute = null; renderApp(); };
 
+    let previewThumbUrl = '';
+    const clearAttachPreview = () => {
+      pendingFile = null;
+      if (previewThumbUrl) { try { URL.revokeObjectURL(previewThumbUrl); } catch {} previewThumbUrl = ''; }
+      if ($('attach-thumb')) { $('attach-thumb').hidden = true; $('attach-thumb').removeAttribute('src'); }
+      $('attach-preview').hidden = true;
+    };
     $('btn-send').onclick = async () => {
       const c = state?.contacts.find((x) => x.routeId === activeRoute);
       if (!c) return;
       if (pendingFile) {
         const { file, once } = pendingFile;
-        pendingFile = null;
-        $('attach-preview').hidden = true;
-        await sendEncryptedBlob(c, file, file.name, file.type, once).catch(() => toast('Upload failed.'));
+        clearAttachPreview();
+        await sendEncryptedBlob(c, file, file.name, file.type, once);
         return;
       }
       const text = $('msg-input').value.trim();
@@ -1819,14 +2143,27 @@
     $('file-input').onchange = () => {
       const file = $('file-input').files?.[0];
       if (!file) return;
+      if (file.size > MAX_FILE_BYTES) {
+        toast('File exceeds 8 MB limit.');
+        $('file-input').value = '';
+        return;
+      }
+      clearAttachPreview();
       pendingFile = { file, once: false };
-      $('attach-label').textContent = `${file.name} (${Math.ceil(file.size / 1024)} KB)`;
+      $('attach-label').textContent = file.name;
+      if ($('attach-sub')) $('attach-sub').textContent = `${formatFileSize(file.size)} · Ready to send`;
+      const thumb = $('attach-thumb');
+      if (thumb && file.type && file.type.startsWith('image/')) {
+        previewThumbUrl = URL.createObjectURL(file);
+        thumb.src = previewThumbUrl;
+        thumb.hidden = false;
+      }
       $('attach-once').checked = false;
       $('attach-preview').hidden = false;
       $('file-input').value = '';
     };
     $('attach-once').onchange = () => { if (pendingFile) pendingFile.once = $('attach-once').checked; };
-    $('attach-cancel').onclick = () => { pendingFile = null; $('attach-preview').hidden = true; };
+    $('attach-cancel').onclick = clearAttachPreview;
 
     $('btn-mic').onclick = async () => {
       const c = state?.contacts.find((x) => x.routeId === activeRoute);
@@ -2029,6 +2366,8 @@
       shouldAdvanceCursor,
       extractTurnCredential,
       getCallRoutes,
+      decodeStoredMediaRecord,
+      formatFileSize,
       sealJson,
       openJson,
       tuneSdp,
@@ -2039,6 +2378,7 @@
 
   function boot() {
     state = loadState();
+    requestPersistentStorage();
     wire();
     const qsChat = new URLSearchParams(location.search || '').get('chat');
     if (qsChat && state?.contacts?.some((x) => x.routeId === qsChat)) {

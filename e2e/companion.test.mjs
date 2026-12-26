@@ -105,4 +105,41 @@ test('Standalone PWA crypto, Seyru ID derivation, and low-bandwidth SDP tuning w
   const ack = api.buildMuxAck('ch-9', ['d1'], 'ack-1');
   assert.equal(ack.type, 'ack');
   assert.equal(ack.channel, 'ch-9');
+
+  // 8. Offline delivery cursor safety: NEVER advance afterSeq on RAM liveRelay/liveOnly frames
+  assert.equal(api.shouldAdvanceCursor({ seq: 5, liveRelay: true }), false);
+  assert.equal(api.shouldAdvanceCursor({ seq: 5, liveOnly: true }), false);
+  assert.equal(api.shouldAdvanceCursor({ seq: 0 }), false);
+  assert.equal(api.shouldAdvanceCursor({ seq: 5, liveRelay: false, liveOnly: false }), true);
+
+  // 9. Call route resolution & TURN password compatibility
+  assert.equal(api.extractTurnCredential({ password: 'p1' }), 'p1');
+  assert.equal(api.extractTurnCredential({ credential: 'c1' }), 'c1');
+  const initiator = api.getCallRoutes(
+    { xpair: true, routeId: 'rA', readCapability: 'capA', peerRouteId: 'rB', peerWriteCap: 'wB' },
+    { inboxRouteId: 'inA', inboxReadCap: 'inCapA' },
+  );
+  assert.equal(initiator.myRouteId, 'rA');
+  assert.equal(initiator.myReadCap, 'capA');
+  assert.equal(initiator.peerRouteId, 'rB');
+  const responder = api.getCallRoutes(
+    { xpair: true, routeId: 'rA', readCapability: 'inCapB', peerRouteId: 'rA', peerWriteCap: 'wA' },
+    { inboxRouteId: 'inB', inboxReadCap: 'inCapB' },
+  );
+  assert.equal(responder.myRouteId, 'inB');
+  assert.equal(responder.myReadCap, 'inCapB');
+  assert.equal(responder.peerRouteId, 'rA');
+  assert.notEqual(responder.myRouteId, responder.peerRouteId);
+
+  // 10. PWA viewport zoom fix, lightbox viewer, true view-once, and notificationclick SW handler
+  const html = file('index.html');
+  const css = file('style.css');
+  const sw = file('sw.js');
+  const js = file('app.js');
+  assert.ok(html.includes('maximum-scale=1'), 'viewport must prevent input zoom');
+  assert.ok(html.includes('id="dlg-media"'), 'full-screen media lightbox must exist');
+  assert.ok(css.includes('font-size: 16px'), 'inputs must be 16px to stop mobile auto-zoom');
+  assert.ok(sw.includes("addEventListener('notificationclick'"), 'SW must handle notificationclick');
+  assert.ok(!js.includes("'Opened and cleared'"), 'view-once must NOT auto-delete on timer before opened');
+  assert.ok(js.includes('Tap to view'), 'view-once must wait for explicit tap');
 });

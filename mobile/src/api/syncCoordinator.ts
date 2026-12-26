@@ -41,6 +41,8 @@ export class SeyruSyncCoordinator {
   private activeGeneration = 0;
   private routeReadCaps = new Map<string, string>();
   private peerRouteIds = new Map<string, string>();
+  private inboxRouteId = '';
+  private inboxReadCap = '';
   private ackQueue: Array<{ routeId: string; deliveryId: string }> = [];
   private ackTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -168,6 +170,10 @@ export class SeyruSyncCoordinator {
     let inboxRouteId = info.inboxRouteId;
     let inboxReadCap = info.inboxReadCap;
     let inboxWriteCap = info.inboxWriteCap;
+    if (inboxRouteId && inboxReadCap) {
+      this.inboxRouteId = inboxRouteId;
+      this.inboxReadCap = inboxReadCap;
+    }
     if (!inboxRouteId || !inboxReadCap || !inboxWriteCap || !info.registered) {
       if (!inboxRouteId || !inboxReadCap || !inboxWriteCap) {
         const route = await this.issuePairRoute(mode, generation);
@@ -197,6 +203,8 @@ export class SeyruSyncCoordinator {
         saved.ownerDigestHex,
         saved.cardEnc,
       );
+      this.inboxRouteId = inboxRouteId;
+      this.inboxReadCap = inboxReadCap;
       await this.refreshSubscriptions(generation).catch(() => undefined);
     }
     const qrPayload = `SEYRU3.${info.code}`;
@@ -371,16 +379,26 @@ export class SeyruSyncCoordinator {
     );
   }
 
+  private resolveCallParticipant(routeId: string, peerRouteId?: string): { myRouteId: string; readCap: string } | null {
+    const readCap = this.routeReadCaps.get(routeId);
+    if (peerRouteId && routeId === peerRouteId && this.inboxRouteId && this.inboxReadCap) {
+      return { myRouteId: this.inboxRouteId, readCap: this.inboxReadCap };
+    }
+    if (!readCap) {
+      if (this.inboxRouteId && this.inboxReadCap) {
+        return { myRouteId: this.inboxRouteId, readCap: this.inboxReadCap };
+      }
+      return null;
+    }
+    return { myRouteId: routeId, readCap };
+  }
+
   /**
    * Registers a server-side call session BEFORE sending the E2EE invite so both
    * endpoints pass VerifyAcceptedCallParticipant when requesting TURN credentials.
    * Exact order: createCall -> invite -> acceptCall -> accepted -> issueTurn -> offer -> answer -> ice.
    */
   async initiateServerCall(routeId: string, video: boolean, generation: number): Promise<string | null> {
-    const readCap = this.routeReadCaps.get(routeId);
-    if (!readCap) {
-      return null;
-    }
     let peerRouteId = this.peerRouteIds.get(routeId);
     if (!peerRouteId) {
       await this.sendCallSignal(routeId, { action: 'ping', callId: '' }, generation);
@@ -389,30 +407,40 @@ export class SeyruSyncCoordinator {
     if (!peerRouteId) {
       return null;
     }
-    const created = await this.gateway.createCall(readCap, routeId, peerRouteId);
+    const self = this.resolveCallParticipant(routeId, peerRouteId);
+    if (!self) {
+      return null;
+    }
+    const created = await this.gateway.createCall(self.readCap, self.myRouteId, peerRouteId);
     await this.sendCallSignal(routeId, { action: 'invite', callId: created.callId, video }, generation);
     return created.callId;
   }
 
   async acceptServerCall(routeId: string, callId: string): Promise<boolean> {
-    const readCap = this.routeReadCaps.get(routeId);
-    if (!readCap || !callId) {
+    const self = this.resolveCallParticipant(routeId, this.peerRouteIds.get(routeId));
+    if (!self || !callId) {
       return false;
     }
-    await this.gateway.acceptCall(readCap, callId, routeId);
+    await this.gateway.acceptCall(self.readCap, callId, self.myRouteId);
     return true;
   }
 
   async endServerCall(routeId: string, callId: string): Promise<void> {
-    const readCap = this.routeReadCaps.get(routeId);
-    if (!readCap || !callId) {
+    const self = this.resolveCallParticipant(routeId, this.peerRouteIds.get(routeId));
+    if (!self || !callId) {
       return;
     }
-    await this.gateway.endCall(readCap, callId, routeId).catch(() => undefined);
+    await this.gateway.endCall(self.readCap, callId, self.myRouteId).catch(() => undefined);
   }
 
   getReadCapability(routeId: string): string | undefined {
-    return this.routeReadCaps.get(routeId);
+    const self = this.resolveCallParticipant(routeId, this.peerRouteIds.get(routeId));
+    return self?.readCap ?? this.routeReadCaps.get(routeId);
+  }
+
+  resolveCallRouteId(routeId: string): string {
+    const self = this.resolveCallParticipant(routeId, this.peerRouteIds.get(routeId));
+    return self?.myRouteId ?? routeId;
   }
 
   /**

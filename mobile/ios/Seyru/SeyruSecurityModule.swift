@@ -762,7 +762,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             let current = fsm.snapshot().mode
             if op == "stop" { cameraGuard.endScan(); resolve(""); return }
             if op == "xp_get" {
-                let me = try loadOrCreatePermanentId(master: key, db: db)
+                let me = try loadOrCreatePermanentId(master: master, db: db)
                 let core = me["core"] as? String ?? ""
                 let out: [String: Any] = [
                     "code": me["code"] as? String ?? "",
@@ -779,7 +779,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                 return
             }
             if op == "xp_save_inbox" {
-                var me = try loadOrCreatePermanentId(master: key, db: db)
+                var me = try loadOrCreatePermanentId(master: master, db: db)
                 guard let routeId = p["routeId"] as? String,
                       let readCap = p["readCap"] as? String,
                       let writeCap = p["writeCap"] as? String else { throw invalid }
@@ -787,7 +787,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                 me["inboxReadCap"] = readCap
                 me["inboxWriteCap"] = writeCap
                 me["registered"] = (p["registered"] as? Bool) ?? true
-                try savePermanentId(master: key, db: db, obj: me)
+                try savePermanentId(master: master, db: db, obj: me)
                 let core = me["core"] as? String ?? ""
                 let cardObj: [String: Any] = [
                     "v": 1,
@@ -823,7 +823,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                 return
             }
             if op == "xp_add_contact" {
-                let me = try loadOrCreatePermanentId(master: key, db: db)
+                let me = try loadOrCreatePermanentId(master: master, db: db)
                 guard let peerRouteId = p["peerRouteId"] as? String,
                       let peerWriteCap = p["peerWriteCap"] as? String,
                       let peerPubB64 = p["peerPubB64"] as? String,
@@ -837,9 +837,9 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                 let alias = String((rawAlias.isEmpty ? "New contact" : rawAlias).prefix(48))
                 let mode = p["mode"] as? String ?? "standard"
                 let sharedKey = try SeyruCrossPair.deriveSharedKey32(privRawB64: myPriv, myPubB64: myPub, peerPubB64: peerPubB64)
-                try db.putSealedSignalState(masterKey: key, stateKey: "xpair_key_v1:\(localRouteId)", plaintext: Data(sharedKey.base64EncodedString().utf8))
-                try db.putSealedSignalState(masterKey: key, stateKey: "xpair_pub_v1:\(peerPubB64)", plaintext: Data(localRouteId.utf8))
-                try engine.saveRouteCaps(masterKey: key, caps: RouteCapConfig(
+                try db.putSealedSignalState(masterKey: master, stateKey: "xpair_key_v1:\(localRouteId)", plaintext: Data(sharedKey.base64EncodedString().utf8))
+                try db.putSealedSignalState(masterKey: master, stateKey: "xpair_pub_v1:\(peerPubB64)", plaintext: Data(localRouteId.utf8))
+                try engine.saveRouteCaps(masterKey: master, caps: RouteCapConfig(
                     routeId: localRouteId,
                     readCapability: localReadCap,
                     writeCapability: localWriteCap,
@@ -870,7 +870,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                 return
             }
             if op == "xp_delete_info" {
-                guard let raw = db.getUnsealedSignalState(masterKey: key, stateKey: "my_permanent_id_v1"),
+                guard let raw = db.getUnsealedSignalState(masterKey: master, stateKey: "my_permanent_id_v1"),
                       let me = try JSONSerialization.jsonObject(with: raw) as? [String: Any],
                       let core = me["core"] as? String else {
                     resolve("")

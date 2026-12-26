@@ -689,6 +689,7 @@ export function App(): React.JSX.Element {
                     r.routeId,
                     pending.callId,
                     pending.video,
+                    syncRef.current.resolveCallRouteId(r.routeId),
                   );
                   rtcRef.current = session;
                   setCallQualityStage(session.currentStage);
@@ -978,6 +979,7 @@ export function App(): React.JSX.Element {
                     r.routeId,
                     serverCallId,
                     false,
+                    syncRef.current.resolveCallRouteId(r.routeId),
                   );
                   rtcRef.current = session;
                   setCallQualityStage(session.currentStage);
@@ -1018,6 +1020,7 @@ export function App(): React.JSX.Element {
                     r.routeId,
                     serverCallId,
                     true,
+                    syncRef.current.resolveCallRouteId(r.routeId),
                   );
                   rtcRef.current = session;
                   setCallQualityStage(session.currentStage);

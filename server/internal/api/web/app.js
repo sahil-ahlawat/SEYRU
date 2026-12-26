@@ -32,6 +32,282 @@
   let recChunks = [];
   let callState = null;
   let installEvent = null;
+  let mediaDbPromise = null;
+  let activeLightbox = null;
+  const mediaObjectUrls = new Map();
+
+  // ---- IndexedDB Media Persistence (keeps offline/reloaded photos, videos, voice notes & unopened view-once) ----
+  function openMediaDb() {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    if (!mediaDbPromise) {
+      mediaDbPromise = new Promise((resolve) => {
+        try {
+          const req = indexedDB.open('seyru_media_v1', 1);
+          req.onupgradeneeded = () => {
+            if (!req.result.objectStoreNames.contains('blobs')) {
+              req.result.createObjectStore('blobs');
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+        } catch { resolve(null); }
+      });
+    }
+    return mediaDbPromise;
+  }
+
+  async function idbPutBlob(id, blob) {
+    if (!id || !blob) return;
+    const db = await openMediaDb();
+    if (!db) return;
+    await new Promise((resolve) => {
+      try {
+        const tx = db.transaction('blobs', 'readwrite');
+        tx.objectStore('blobs').put(blob, id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch { resolve(); }
+    });
+  }
+
+  async function idbGetBlob(id) {
+    if (!id) return null;
+    const db = await openMediaDb();
+    if (!db) return null;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction('blobs', 'readonly');
+        const req = tx.objectStore('blobs').get(id);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      } catch { resolve(null); }
+    });
+  }
+
+  async function idbDeleteBlob(id) {
+    if (!id) return;
+    const old = mediaObjectUrls.get(id);
+    if (old) { try { URL.revokeObjectURL(old); } catch {} mediaObjectUrls.delete(id); }
+    const db = await openMediaDb();
+    if (!db) return;
+    await new Promise((resolve) => {
+      try {
+        const tx = db.transaction('blobs', 'readwrite');
+        tx.objectStore('blobs').delete(id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch { resolve(); }
+    });
+  }
+
+  async function idbClearAllBlobs() {
+    for (const url of mediaObjectUrls.values()) {
+      try { URL.revokeObjectURL(url); } catch {}
+    }
+    mediaObjectUrls.clear();
+    const db = await openMediaDb();
+    if (!db) return;
+    await new Promise((resolve) => {
+      try {
+        const tx = db.transaction('blobs', 'readwrite');
+        tx.objectStore('blobs').clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch { resolve(); }
+    });
+  }
+
+  async function ensureMediaObjectUrl(m) {
+    if (m.objectUrl) return m.objectUrl;
+    if (mediaObjectUrls.has(m.id)) {
+      m.objectUrl = mediaObjectUrls.get(m.id);
+      return m.objectUrl;
+    }
+    const blob = await idbGetBlob(m.id);
+    if (!blob) return '';
+    const url = URL.createObjectURL(blob);
+    mediaObjectUrls.set(m.id, url);
+    m.objectUrl = url;
+    return url;
+  }
+
+  // ---- Pure Helpers (exposed for unit testing) ----
+  function shouldAdvanceCursor(frame) {
+    if (!frame || !frame.seq || frame.seq <= 0) return false;
+    return frame.liveRelay !== true && frame.liveOnly !== true;
+  }
+
+  function extractTurnCredential(turn) {
+    if (!turn || typeof turn !== 'object') return '';
+    return String(turn.password || turn.credential || '');
+  }
+
+  function getCallRoutes(c, handle) {
+    if (!c) return null;
+    const h = handle !== undefined ? handle : (state ? state.handle : null);
+    const sameRoute = Boolean(c.xpair && c.routeId && c.peerRouteId && c.routeId === c.peerRouteId);
+    const myRouteId = sameRoute && h?.inboxRouteId ? h.inboxRouteId : (c.myRouteId || c.routeId);
+    const myReadCap = sameRoute && h?.inboxReadCap ? h.inboxReadCap : (c.myReadCap || c.readCapability);
+    const peerRouteId = c.peerRouteId;
+    const peerWriteCap = c.peerWriteCap;
+    if (!myRouteId || !myReadCap || !peerRouteId || myRouteId === peerRouteId) return null;
+    return { myRouteId, myReadCap, peerRouteId, peerWriteCap };
+  }
+
+  function rememberDeliveryId(id) {
+    if (!state || !id) return false;
+    state.seenIds = state.seenIds || [];
+    if (state.seenIds.includes(id)) return true;
+    state.seenIds.push(id);
+    if (state.seenIds.length > 500) state.seenIds.splice(0, state.seenIds.length - 500);
+    return false;
+  }
+
+  // ---- Notifications & Audio Chime ----
+  function updateNotifyButton() {
+    const btn = $('btn-notify');
+    if (!btn) return;
+    if (typeof Notification === 'undefined' || !state) {
+      btn.hidden = true;
+      return;
+    }
+    btn.hidden = Notification.permission !== 'default';
+  }
+
+  async function requestNotifyPermission() {
+    if (typeof Notification === 'undefined') {
+      toast('Notifications are not supported in this browser.');
+      return false;
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      if (state) {
+        state.notificationsEnabled = perm === 'granted';
+        saveState();
+      }
+      updateNotifyButton();
+      toast(perm === 'granted' ? 'Alerts enabled' : 'Alerts blocked in browser settings');
+      return perm === 'granted';
+    } catch {
+      return false;
+    }
+  }
+
+  function playAlertTone(isCall = false) {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = isCall ? 660 : 520;
+      gain.gain.setValueAtTime(0.001, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.09, ctx.currentTime + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + (isCall ? 0.35 : 0.16));
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start();
+      osc.stop(ctx.currentTime + (isCall ? 0.38 : 0.18));
+      setTimeout(() => { ctx.close?.().catch(() => undefined); }, 500);
+    } catch {}
+  }
+
+  async function notifyUser({ title, body, routeId = '', isCall = false, force = false }) {
+    if (!state || state.notificationsEnabled === false) return;
+    const isHidden = typeof document !== 'undefined' && (document.hidden || !document.hasFocus());
+    if (!force && !isHidden && activeRoute === routeId) return;
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(isCall ? [220, 120, 220] : [80]);
+      }
+    } catch {}
+    playAlertTone(isCall);
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    const opts = {
+      body,
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
+      tag: isCall ? `seyru-call-${routeId}` : `seyru-msg-${routeId || 'general'}`,
+      renotify: true,
+      requireInteraction: isCall,
+      data: { routeId },
+    };
+    try {
+      if (navigator.serviceWorker?.ready) {
+        const reg = await navigator.serviceWorker.ready;
+        if (reg && typeof reg.showNotification === 'function') {
+          await reg.showNotification(title, opts);
+          return;
+        }
+      }
+      const n = new Notification(title, opts);
+      n.onclick = () => {
+        window.focus();
+        if (routeId) openChat(routeId);
+        n.close();
+      };
+    } catch {}
+  }
+
+  // ---- Full-screen Media Lightbox (also powers true view-once lifecycle) ----
+  function openLightbox({ title, url, mime, name, once = false, message = null, contact = null }) {
+    const dlg = $('dlg-media');
+    const stage = $('lightbox-stage');
+    if (!dlg || !stage || !url) return;
+    stage.replaceChildren();
+    $('lightbox-title').textContent = title || name || 'Media';
+    $('lightbox-badge').hidden = !once;
+    const dl = $('lightbox-download');
+    if (once) {
+      dl.hidden = true;
+      dl.removeAttribute('href');
+    } else {
+      dl.hidden = false;
+      dl.href = url;
+      dl.download = name || 'seyru-media';
+    }
+    if (mime && mime.startsWith('video/')) {
+      const video = document.createElement('video');
+      video.src = url;
+      video.controls = true;
+      video.autoplay = true;
+      video.playsInline = true;
+      stage.append(video);
+    } else {
+      const img = document.createElement('img');
+      img.src = url;
+      img.alt = once ? 'View-once photo' : (name || 'Photo');
+      stage.append(img);
+    }
+    activeLightbox = { once, message, contact };
+    if (!dlg.open) dlg.showModal();
+  }
+
+  async function closeLightbox() {
+    const dlg = $('dlg-media');
+    const stage = $('lightbox-stage');
+    const current = activeLightbox;
+    activeLightbox = null;
+    if (stage) {
+      stage.querySelectorAll('video').forEach((v) => { try { v.pause(); v.src = ''; } catch {} });
+      stage.replaceChildren();
+    }
+    if (dlg && dlg.open) dlg.close();
+    if (current && current.once && current.message && !current.message.out && !current.message.opened) {
+      const m = current.message;
+      const c = current.contact;
+      m.opened = true;
+      m.objectUrl = '';
+      m.text = 'Opened';
+      await idbDeleteBlob(m.id);
+      if (c && m.id) {
+        sendEnvelope(c, { type: 'viewed', target: m.id }).catch(() => undefined);
+      }
+      saveState();
+      renderApp();
+    }
+  }
 
   const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const b64 = (buf) => {
@@ -84,13 +360,36 @@
     try {
       const raw = localStorage.getItem(STORE_KEY);
       if (!raw) return null;
-      return JSON.parse(raw);
+      const parsed = JSON.parse(raw);
+      if (parsed && !parsed.seqFixV2) {
+        // One-time repair: older builds advanced afterSeq on RAM liveRelay frames,
+        // which could hide durable offline SQLite envelopes with lower autoincrement seq.
+        if (parsed.handle) parsed.handle.afterSeq = 0;
+        if (Array.isArray(parsed.contacts)) {
+          for (const c of parsed.contacts) c.afterSeq = 0;
+        }
+        parsed.seqFixV2 = true;
+      }
+      return parsed;
     } catch { return null; }
   }
 
   function saveState() {
     if (!state) return;
-    localStorage.setItem(STORE_KEY, JSON.stringify(state));
+    // Strip ephemeral blob: URLs before serializing (real blobs live in IndexedDB).
+    const clone = {
+      ...state,
+      contacts: (state.contacts || []).map((c) => ({
+        ...c,
+        messages: (c.messages || []).map((m) => {
+          if (!m.objectUrl) return m;
+          const copy = { ...m };
+          delete copy.objectUrl;
+          return copy;
+        }),
+      })),
+    };
+    localStorage.setItem(STORE_KEY, JSON.stringify(clone));
   }
 
   async function deriveAesKeyFromRaw(raw32) {
@@ -319,7 +618,9 @@
       bottom.className = 'row-bottom';
       const sub = document.createElement('small');
       sub.textContent = last
-        ? (last.out ? 'You: ' : '') + (last.kind === 'media' ? 'Attachment' : String(last.text || ''))
+        ? (last.out ? 'You: ' : '') + (last.kind === 'media'
+          ? (last.once ? (last.opened ? 'Opened view-once' : 'View-once media') : 'Attachment')
+          : String(last.text || ''))
         : 'End-to-end encrypted';
       bottom.append(sub);
       if (c.unread > 0) {
@@ -367,37 +668,108 @@
       art.className = 'bubble' + (m.out ? ' out' : '');
       const body = document.createElement('div');
       body.className = 'bubble-body';
-      if (m.kind === 'media' && m.objectUrl) {
-        if (m.mime.startsWith('image/')) {
-          const img = document.createElement('img');
-          img.className = 'media';
-          img.src = m.objectUrl;
-          img.alt = m.once ? 'View-once photo' : 'Photo';
-          if (m.once) {
-            setTimeout(() => {
-              URL.revokeObjectURL(m.objectUrl);
-              m.objectUrl = '';
-              m.text = 'Opened and cleared';
-              renderMessages(c);
-            }, 10000);
+      if (m.kind === 'media') {
+        const mime = m.mime || '';
+        const isImg = mime.startsWith('image/');
+        const isVid = mime.startsWith('video/');
+        const isAud = mime.startsWith('audio/');
+        const mediaNoun = isImg ? 'photo' : isVid ? 'video' : isAud ? 'voice note' : 'file';
+        if (m.once) {
+          const card = document.createElement('button');
+          card.type = 'button';
+          if (m.out) {
+            card.className = 'view-once-card' + (m.opened ? ' opened' : '');
+            card.disabled = true;
+            const icon = document.createElement('span');
+            icon.className = 'view-once-icon';
+            icon.textContent = m.opened ? '✓' : '1';
+            const lbl = document.createElement('span');
+            lbl.textContent = m.opened ? `View-once ${mediaNoun} · Opened` : `View-once ${mediaNoun} · Sent`;
+            card.append(icon, lbl);
+          } else if (m.opened) {
+            card.className = 'view-once-card opened';
+            card.disabled = true;
+            const icon = document.createElement('span');
+            icon.className = 'view-once-icon';
+            icon.textContent = '✓';
+            const lbl = document.createElement('span');
+            lbl.textContent = 'Opened';
+            card.append(icon, lbl);
+          } else {
+            card.className = 'view-once-card tap';
+            const icon = document.createElement('span');
+            icon.className = 'view-once-icon';
+            icon.textContent = '1';
+            const lbl = document.createElement('span');
+            lbl.textContent = `View-once ${mediaNoun} · Tap to view`;
+            card.append(icon, lbl);
+            card.onclick = async () => {
+              const url = await ensureMediaObjectUrl(m);
+              if (!url) {
+                toast('Media unavailable on this device.');
+                return;
+              }
+              if (isImg || isVid) {
+                openLightbox({ title: `View-once ${mediaNoun}`, url, mime, name: m.name, once: true, message: m, contact: c });
+              } else {
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = m.name || 'attachment';
+                a.click();
+                m.opened = true;
+                m.objectUrl = '';
+                await idbDeleteBlob(m.id);
+                sendEnvelope(c, { type: 'viewed', target: m.id }).catch(() => undefined);
+                saveState();
+                renderApp();
+              }
+            };
           }
-          body.append(img);
-        } else if (m.mime.startsWith('audio/')) {
-          const audio = document.createElement('audio');
-          audio.controls = true;
-          audio.src = m.objectUrl;
-          body.append(audio);
-        } else if (m.mime.startsWith('video/')) {
-          const video = document.createElement('video');
-          video.controls = true;
-          video.src = m.objectUrl;
-          body.append(video);
+          body.append(card);
+        } else if (m.objectUrl) {
+          if (isImg) {
+            const img = document.createElement('img');
+            img.className = 'media';
+            img.src = m.objectUrl;
+            img.alt = m.name || 'Photo';
+            img.title = 'Tap to view full screen';
+            img.onclick = () => openLightbox({ title: m.name || 'Photo', url: m.objectUrl, mime, name: m.name || 'photo.jpg' });
+            body.append(img);
+          } else if (isAud) {
+            const audio = document.createElement('audio');
+            audio.controls = true;
+            audio.src = m.objectUrl;
+            body.append(audio);
+          } else if (isVid) {
+            const wrap = document.createElement('div');
+            wrap.className = 'video-wrap';
+            const video = document.createElement('video');
+            video.controls = true;
+            video.playsInline = true;
+            video.preload = 'metadata';
+            video.src = m.objectUrl;
+            const expand = document.createElement('button');
+            expand.type = 'button';
+            expand.className = 'video-expand-btn';
+            expand.textContent = 'Full screen';
+            expand.onclick = () => {
+              video.pause();
+              openLightbox({ title: m.name || 'Video', url: m.objectUrl, mime, name: m.name || 'video.mp4' });
+            };
+            wrap.append(video, expand);
+            body.append(wrap);
+          } else {
+            const a = document.createElement('a');
+            a.href = m.objectUrl;
+            a.download = m.name || 'attachment';
+            a.textContent = `Download ${m.name || 'file'}`;
+            body.append(a);
+          }
         } else {
-          const a = document.createElement('a');
-          a.href = m.objectUrl;
-          a.download = m.name || 'attachment';
-          a.textContent = `Download ${m.name || 'file'}`;
-          body.append(a);
+          body.textContent = m.text || (isImg ? 'Loading photo…' : isVid ? 'Loading video…' : isAud ? 'Loading voice note…' : (m.name || 'Attachment'));
+          void ensureMediaObjectUrl(m).then((url) => {
+            if (url && activeRoute === c.routeId) renderMessages(c);
+          });
         }
       } else {
         body.textContent = m.text || '';
@@ -471,6 +843,8 @@
       });
     }
     for (const c of state.contacts) {
+      // Incoming xpair contacts share our permanent inboxRouteId (don't subscribe to peer's route with our cap).
+      if (c.xpair && c.routeId === c.peerRouteId) continue;
       if (!c.routeId || !c.readCapability || seen.has(c.routeId)) continue;
       seen.add(c.routeId);
       routes.push({
@@ -617,6 +991,8 @@
         if (!state.contacts.some((x) => x.routeId === peerRouteId)) {
           state.contacts.push({
             routeId: peerRouteId,
+            myRouteId: state.handle.inboxRouteId,
+            myReadCap: state.handle.inboxReadCap,
             readCapability: state.handle.inboxReadCap,
             writeCapability: state.handle.inboxWriteCap,
             peerRouteId,
@@ -630,10 +1006,11 @@
             afterSeq: 0,
             messages: [],
           });
-          if (frame.seq && frame.seq > (state.handle.afterSeq || 0)) state.handle.afterSeq = frame.seq;
+          if (shouldAdvanceCursor(frame) && frame.seq > (state.handle.afterSeq || 0)) state.handle.afterSeq = frame.seq;
           saveState();
           renderApp();
           toast('New contact added!');
+          void notifyUser({ title: 'Seyru', body: 'New contact added', routeId: peerRouteId });
           const added = state.contacts.find((x) => x.routeId === peerRouteId);
           if (added) await sendEnvelope(added, {
             type: 'profile',
@@ -643,28 +1020,39 @@
         }
         return;
       }
-      if (frame.routeId === state.handle.inboxRouteId && frame.seq && frame.seq > (state.handle.afterSeq || 0)) {
+      if (frame.routeId === state.handle.inboxRouteId && shouldAdvanceCursor(frame) && frame.seq > (state.handle.afterSeq || 0)) {
         state.handle.afterSeq = frame.seq;
       }
     }
 
     if (!c) return;
     if (!msg) {
-      if (frame.seq && frame.seq > (c.afterSeq || 0)) c.afterSeq = frame.seq;
+      if (shouldAdvanceCursor(frame) && frame.seq > (c.afterSeq || 0)) c.afterSeq = frame.seq;
       const shared = fromB64(c.sharedKeyB64);
       msg = await openJson(shared, frame.payloadBase64);
+    }
+
+    const msgId = msg.deliveryId || frame.deliveryId;
+    if ((msg.type === 'text' || msg.type === 'blob') && msgId && rememberDeliveryId(msgId)) {
+      return;
     }
 
     if (msg.type === 'text') {
       const textVal = String(msg.text || msg.body || '');
       c.messages = c.messages || [];
-      c.messages.push({ id: msg.deliveryId || frame.deliveryId, out: false, kind: 'text', text: textVal, ts: Date.now() });
+      c.messages.push({ id: msgId, out: false, kind: 'text', text: textVal, ts: Date.now() });
       if (activeRoute !== c.routeId) c.unread = (c.unread || 0) + 1;
-      await sendEnvelope(c, { type: 'receipt', target: msg.deliveryId || frame.deliveryId }).catch(() => undefined);
+      await sendEnvelope(c, { type: 'receipt', target: msgId }).catch(() => undefined);
+      const alertTitle = state.notifyShowName ? (c.alias || 'Seyru') : 'Seyru';
+      void notifyUser({ title: alertTitle, body: 'New message', routeId: c.routeId });
     } else if (msg.type === 'receipt') {
       const targetId = msg.target || msg.body;
       const m = (c.messages || []).find((x) => x.id === targetId);
-      if (m) m.status = 'delivered';
+      if (m && m.status !== 'failed') m.status = 'delivered';
+    } else if (msg.type === 'viewed') {
+      const targetId = msg.target || msg.body;
+      const m = (c.messages || []).find((x) => x.id === targetId);
+      if (m) m.opened = true;
     } else if (msg.type === 'profile') {
       let p = msg;
       if (typeof msg.body === 'string' && msg.body.startsWith('{')) {
@@ -673,7 +1061,10 @@
       c.peerName = String(p.displayName || '').slice(0, 48);
       c.peerPhoto = String(p.photoDataUri || '');
     } else if (msg.type === 'blob') {
-      await receiveEncryptedBlob(c, msg);
+      await receiveEncryptedBlob(c, { ...msg, deliveryId: msgId });
+      if (activeRoute !== c.routeId) c.unread = (c.unread || 0) + 1;
+      const alertTitle = state.notifyShowName ? (c.alias || 'Seyru') : 'Seyru';
+      void notifyUser({ title: alertTitle, body: msg.once ? 'View-once media' : 'New attachment', routeId: c.routeId });
     } else if (msg.type === 'call') {
       let cs = msg;
       if (typeof msg.body === 'string' && msg.body.startsWith('{')) {
@@ -715,6 +1106,7 @@
     }
     await api(`/v1/blobs/${created.blobId}/finalize`, { method: 'POST', bearer: created.uploadToken });
     const chunks = Math.ceil(blobBytes.length / CHUNK_BYTES);
+    const msgId = randHex(16);
     await sendEnvelope(contact, {
       type: 'blob',
       blobId: created.blobId,
@@ -725,17 +1117,24 @@
       mime: mime || 'application/octet-stream',
       name: String(name || 'file').slice(0, 64),
       once: Boolean(once),
-    });
+    }, false, 'message', msgId);
+    const url = URL.createObjectURL(fileOrBlob);
+    if (!once) {
+      await idbPutBlob(msgId, fileOrBlob);
+      mediaObjectUrls.set(msgId, url);
+    }
     contact.messages = contact.messages || [];
     contact.messages.push({
-      id: randHex(8),
+      id: msgId,
       out: true,
       kind: 'media',
-      mime,
-      name,
-      once,
-      objectUrl: URL.createObjectURL(fileOrBlob),
+      mime: mime || 'application/octet-stream',
+      name: String(name || 'file').slice(0, 64),
+      once: Boolean(once),
+      opened: false,
+      objectUrl: once ? '' : url,
       status: 'sent',
+      ts: Date.now(),
     });
     saveState();
     renderApp();
@@ -759,17 +1158,25 @@
       for (const p of parts) { joined.set(p, pos); pos += p.length; }
       const aes = await deriveAesKeyFromRaw(fromB64(msg.cekB64));
       const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: joined.subarray(0, 12) }, aes, joined.subarray(12));
-      const blob = new Blob([pt], { type: msg.mime || 'application/octet-stream' });
+      const mime = msg.mime || 'application/octet-stream';
+      const blob = new Blob([pt], { type: mime });
+      const msgId = msg.deliveryId || randHex(16);
+      await idbPutBlob(msgId, blob);
+      const url = URL.createObjectURL(blob);
+      mediaObjectUrls.set(msgId, url);
       contact.messages = contact.messages || [];
       contact.messages.push({
-        id: msg.deliveryId,
+        id: msgId,
         out: false,
         kind: 'media',
-        mime: msg.mime || 'application/octet-stream',
+        mime,
         name: msg.name || 'file',
         once: Boolean(msg.once),
-        objectUrl: URL.createObjectURL(blob),
+        opened: false,
+        objectUrl: msg.once ? '' : url,
+        ts: Date.now(),
       });
+      await sendEnvelope(contact, { type: 'receipt', target: msgId }).catch(() => undefined);
       await fetch(`${apiBase()}/v1/blobs/${msg.blobId}`, {
         method: 'DELETE',
         headers: { authorization: `Bearer ${msg.deleteToken}` },
@@ -1142,71 +1549,132 @@
   async function startCall(video) {
     const c = state.contacts.find((x) => x.routeId === activeRoute);
     if (!c) return;
+    const routes = getCallRoutes(c);
+    if (!routes) {
+      toast('Could not start call. Re-open chat and try again.');
+      return;
+    }
     try {
       const created = await api('/v1/calls', {
         method: 'POST',
-        bearer: c.peerWriteCap,
-        body: { callerRouteId: c.routeId, calleeRouteId: c.peerRouteId },
+        bearer: routes.myReadCap,
+        body: { callerRouteId: routes.myRouteId, calleeRouteId: routes.peerRouteId },
       });
-      callState = { pc: null, stream: null, contact: c, callId: created.callId, video, camOn: video, muted: false };
+      callState = { pc: null, stream: null, contact: c, routes, callId: created.callId, video, camOn: video, muted: false, pendingIce: [] };
       await sendEnvelope(c, { type: 'call', action: 'invite', callId: created.callId, video }, true, 'call');
       $('call-peer').textContent = c.alias;
       $('call-state').textContent = 'Calling…';
       $('btn-call-accept').hidden = true;
+      $('btn-call-mute').textContent = 'Mute';
+      $('btn-call-cam').textContent = video ? 'Camera off' : 'Camera on';
       $('dlg-call').showModal();
-    } catch { toast('Could not start call. Check your connection and try again.'); endCall(false); }
+    } catch (err) {
+      const msg = err && err.message ? err.message : '';
+      if (msg.includes('409')) toast('Peer is offline right now — try again when they are online.');
+      else toast('Could not start call. Check your connection and try again.');
+      endCall(false);
+    }
   }
 
   async function openCallPeerConnection(c, callId, video) {
+    const routes = (callState && callState.routes) || getCallRoutes(c);
+    if (!routes) throw new Error('Missing call routes');
     const turn = await api('/v1/turn', {
       method: 'POST',
-      bearer: c.readCapability,
-      body: { routeId: c.routeId, callId },
+      bearer: routes.myReadCap,
+      body: { routeId: routes.myRouteId, callId },
     });
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: video ? { width: 640, height: 360 } : false });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: video ? { width: { ideal: 640 }, height: { ideal: 360 } } : false });
+    const turnCred = extractTurnCredential(turn);
+    const iceServer = turnCred
+      ? { urls: turn.uris, username: turn.username, credential: turnCred }
+      : { urls: turn.uris };
     const pc = new RTCPeerConnection({
-      iceServers: [{ urls: turn.uris, username: turn.username, credential: turn.credential }],
+      iceServers: [iceServer],
       iceTransportPolicy: state.mode === 'standard' ? 'all' : 'relay',
     });
     callState.pc = pc;
     callState.stream = stream;
+    callState.routes = routes;
     stream.getTracks().forEach((t) => pc.addTrack(t, stream));
     $('local-video').srcObject = stream;
-    pc.ontrack = (ev) => { $('remote-video').srcObject = ev.streams[0]; };
+    pc.ontrack = (ev) => {
+      if (ev.streams && ev.streams[0]) $('remote-video').srcObject = ev.streams[0];
+    };
     pc.onicecandidate = (ev) => {
       if (ev.candidate) sendEnvelope(c, { type: 'call', action: 'ice', callId, candidate: ev.candidate }, true, 'call').catch(() => undefined);
     };
+    pc.onconnectionstatechange = () => {
+      if (!callState || callState.pc !== pc) return;
+      if (pc.connectionState === 'connected') $('call-state').textContent = 'Connected · Encrypted';
+      else if (pc.connectionState === 'disconnected') $('call-state').textContent = 'Reconnecting…';
+      else if (pc.connectionState === 'failed') {
+        toast('Call connection lost.');
+        endCall(true);
+      }
+    };
     return pc;
+  }
+
+  async function flushPendingIce(pc) {
+    if (!callState || !callState.pendingIce?.length || !pc.remoteDescription) return;
+    const queued = callState.pendingIce.splice(0);
+    for (const cand of queued) {
+      await pc.addIceCandidate(cand).catch(() => undefined);
+    }
   }
 
   async function handleCallSignal(c, msg) {
     if (msg.action === 'invite') {
       if (callState) return;
-      callState = { contact: c, callId: msg.callId, video: Boolean(msg.video), camOn: Boolean(msg.video), muted: false };
+      const routes = getCallRoutes(c);
+      callState = { contact: c, routes, callId: msg.callId, video: Boolean(msg.video), camOn: Boolean(msg.video), muted: false, pendingIce: [] };
       $('call-peer').textContent = `${c.alias} (${msg.video ? 'Video' : 'Voice'} call)`;
       $('call-state').textContent = 'Incoming call…';
       $('btn-call-accept').hidden = false;
+      $('btn-call-mute').textContent = 'Mute';
+      $('btn-call-cam').textContent = msg.video ? 'Camera off' : 'Camera on';
       $('dlg-call').showModal();
+      const alertTitle = state.notifyShowName ? (c.alias || 'Seyru') : 'Seyru';
+      void notifyUser({ title: alertTitle, body: msg.video ? 'Incoming video call' : 'Incoming voice call', routeId: c.routeId, isCall: true, force: true });
     } else if (msg.action === 'accepted' && callState && !callState.pc) {
-      const pc = await openCallPeerConnection(c, callState.callId, callState.video);
-      const offer = await pc.createOffer();
-      offer.sdp = tuneSdp(offer.sdp, $('call-quality').value === 'auto' ? (callState.video ? 'balanced_video' : 'low_audio') : $('call-quality').value);
-      await pc.setLocalDescription(offer);
-      await sendEnvelope(c, { type: 'call', action: 'offer', callId: callState.callId, video: callState.video, sdp: offer.sdp }, true, 'call');
-      $('call-state').textContent = 'Connecting encrypted media…';
+      try {
+        const pc = await openCallPeerConnection(c, callState.callId, callState.video);
+        const offer = await pc.createOffer();
+        offer.sdp = tuneSdp(offer.sdp, $('call-quality').value === 'auto' ? (callState.video ? 'balanced_video' : 'low_audio') : $('call-quality').value);
+        await pc.setLocalDescription(offer);
+        await sendEnvelope(c, { type: 'call', action: 'offer', callId: callState.callId, video: callState.video, sdp: offer.sdp }, true, 'call');
+        $('call-state').textContent = 'Connecting encrypted media…';
+      } catch (err) {
+        const name = err && err.name ? err.name : '';
+        toast(name === 'NotAllowedError' ? 'Allow microphone/camera permission to place calls.' : 'Could not connect call media.');
+        endCall(true);
+      }
     } else if (msg.action === 'offer' && callState) {
-      const pc = callState.pc || await openCallPeerConnection(c, callState.callId, callState.video);
-      await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
-      const answer = await pc.createAnswer();
-      answer.sdp = tuneSdp(answer.sdp, $('call-quality').value === 'auto' ? (callState.video ? 'balanced_video' : 'low_audio') : $('call-quality').value);
-      await pc.setLocalDescription(answer);
-      await sendEnvelope(c, { type: 'call', action: 'answer', callId: callState.callId, sdp: answer.sdp }, true, 'call');
-      await applyQuality($('call-quality').value);
+      try {
+        const pc = callState.pc || await openCallPeerConnection(c, callState.callId, callState.video);
+        await pc.setRemoteDescription({ type: 'offer', sdp: msg.sdp });
+        await flushPendingIce(pc);
+        const answer = await pc.createAnswer();
+        answer.sdp = tuneSdp(answer.sdp, $('call-quality').value === 'auto' ? (callState.video ? 'balanced_video' : 'low_audio') : $('call-quality').value);
+        await pc.setLocalDescription(answer);
+        await sendEnvelope(c, { type: 'call', action: 'answer', callId: callState.callId, sdp: answer.sdp }, true, 'call');
+        await applyQuality($('call-quality').value);
+      } catch {
+        toast('Could not answer call media.');
+        endCall(true);
+      }
     } else if (msg.action === 'answer' && callState?.pc) {
       await callState.pc.setRemoteDescription({ type: 'answer', sdp: msg.sdp });
+      await flushPendingIce(callState.pc);
       await applyQuality($('call-quality').value);
-    } else if (msg.action === 'ice' && callState?.pc && msg.candidate) {
-      await callState.pc.addIceCandidate(msg.candidate).catch(() => undefined);
+    } else if (msg.action === 'ice' && callState && msg.candidate) {
+      if (callState.pc && callState.pc.remoteDescription) {
+        await callState.pc.addIceCandidate(msg.candidate).catch(() => undefined);
+      } else {
+        callState.pendingIce = callState.pendingIce || [];
+        callState.pendingIce.push(msg.candidate);
+      }
     } else if (msg.action === 'end') {
       endCall(false);
       toast('Call ended');
@@ -1216,20 +1684,29 @@
   async function acceptCall() {
     if (!callState) return;
     const { contact: c, callId, video } = callState;
+    const routes = callState.routes || getCallRoutes(c);
+    if (!routes) { toast('Could not accept call.'); endCall(true); return; }
     try {
-      await api(`/v1/calls/${callId}/accept`, { method: 'POST', bearer: c.readCapability, body: { routeId: c.routeId } });
+      await api(`/v1/calls/${callId}/accept`, { method: 'POST', bearer: routes.myReadCap, body: { routeId: routes.myRouteId } });
       await openCallPeerConnection(c, callId, video);
       $('btn-call-accept').hidden = true;
       $('call-state').textContent = 'Connecting encrypted media…';
       await sendEnvelope(c, { type: 'call', action: 'accepted', callId }, true, 'call');
-    } catch { toast('Could not accept call.'); endCall(true); }
+    } catch (err) {
+      const name = err && err.name ? err.name : '';
+      toast(name === 'NotAllowedError' ? 'Allow microphone/camera permission to answer calls.' : 'Could not accept call.');
+      endCall(true);
+    }
   }
 
   function endCall(notify = true) {
     if (!callState) return;
+    const routes = callState.routes || getCallRoutes(callState.contact);
     if (notify && callState.contact && callState.callId) {
       sendEnvelope(callState.contact, { type: 'call', action: 'end', callId: callState.callId }, true, 'call').catch(() => undefined);
-      api(`/v1/calls/${callState.callId}/end`, { method: 'POST', bearer: callState.contact.readCapability, body: { routeId: callState.contact.routeId } }).catch(() => undefined);
+      if (routes) {
+        api(`/v1/calls/${callState.callId}/end`, { method: 'POST', bearer: routes.myReadCap, body: { routeId: routes.myRouteId } }).catch(() => undefined);
+      }
     }
     callState.pc?.close();
     callState.stream?.getTracks().forEach((t) => t.stop());
@@ -1252,14 +1729,33 @@
     $('btn-create-id').onclick = () => {
       state = {
         mode: 'standard',
+        seqFixV2: true,
+        notificationsEnabled: true,
+        notifyShowName: false,
         profile: { displayName: '', photoDataUri: '', shareName: true, sharePhoto: true },
         contacts: [],
       };
       saveState();
       renderApp();
+      updateNotifyButton();
       void ensurePermanentHandle().catch(() => undefined);
       connectMux();
     };
+
+    if ($('btn-notify')) {
+      $('btn-notify').onclick = () => { void requestNotifyPermission(); };
+    }
+    if ($('btn-lightbox-close')) {
+      $('btn-lightbox-close').onclick = () => { void closeLightbox(); };
+    }
+    if ($('dlg-media')) {
+      $('dlg-media').addEventListener('cancel', (e) => { e.preventDefault(); void closeLightbox(); });
+      $('dlg-media').addEventListener('click', (e) => {
+        if (e.target === $('dlg-media') || e.target === $('lightbox-stage')) {
+          void closeLightbox();
+        }
+      });
+    }
 
     $('btn-add-contact').onclick = () => { void openPairModal(); };
     $('btn-pair-redeem').onclick = () => { void addByPermanentId(); };
@@ -1357,8 +1853,14 @@
       } catch { toast('Allow microphone access to record voice notes.'); }
     };
 
-    $('btn-delete-chat').onclick = () => {
+    $('btn-delete-chat').onclick = async () => {
       if (!activeRoute || !state) return;
+      const target = state.contacts.find((x) => x.routeId === activeRoute);
+      if (target && Array.isArray(target.messages)) {
+        for (const m of target.messages) {
+          if (m.kind === 'media' && m.id) await idbDeleteBlob(m.id);
+        }
+      }
       state.contacts = state.contacts.filter((x) => x.routeId !== activeRoute);
       activeRoute = null;
       saveState();
@@ -1372,9 +1874,26 @@
       $('profile-name-input').value = state.profile.displayName || '';
       $('toggle-share-name').checked = state.profile.shareName !== false;
       $('toggle-share-photo').checked = state.profile.sharePhoto !== false;
+      if ($('toggle-notifications')) {
+        $('toggle-notifications').checked = state.notificationsEnabled !== false && (typeof Notification !== 'undefined' ? Notification.permission === 'granted' : false);
+      }
+      if ($('toggle-notify-name')) {
+        $('toggle-notify-name').checked = Boolean(state.notifyShowName);
+      }
       renderAvatar($('my-avatar-preview'), state.profile.displayName || 'You', state.profile.photoDataUri);
       $('dlg-profile').showModal();
     };
+    if ($('toggle-notifications')) {
+      $('toggle-notifications').onchange = async () => {
+        if ($('toggle-notifications').checked) {
+          const ok = await requestNotifyPermission();
+          $('toggle-notifications').checked = ok;
+        } else if (state) {
+          state.notificationsEnabled = false;
+          saveState();
+        }
+      };
+    }
     $('btn-profile-photo').onclick = () => $('profile-photo-input').click();
     $('profile-photo-input').onchange = () => {
       const file = $('profile-photo-input').files?.[0];
@@ -1402,6 +1921,7 @@
       state.profile.displayName = $('profile-name-input').value.trim().slice(0, 48);
       state.profile.shareName = $('toggle-share-name').checked;
       state.profile.sharePhoto = $('toggle-share-photo').checked;
+      if ($('toggle-notify-name')) state.notifyShowName = $('toggle-notify-name').checked;
       state.mode = $('mode-select').value;
       saveState();
       renderApp();
@@ -1418,12 +1938,14 @@
           body: { routeId: state.handle.inboxRouteId, codeDigestHex, ownerSecret: state.handle.ownerSecret },
         }).catch(() => undefined);
       }
+      await idbClearAllBlobs();
       localStorage.removeItem(STORE_KEY);
       state = null;
       activeRoute = null;
       if (mux) { try { mux.close(); } catch {} }
       $('dlg-profile').close();
       renderApp();
+      updateNotifyButton();
       toast('Local identity & Seyru ID erased');
     };
 
@@ -1456,6 +1978,42 @@
       installEvent = null;
       $('install').hidden = true;
     };
+    // Lifecycle hooks: drop socket cleanly on pagehide so server immediately queues offline SQLite + push,
+    // and reconnect immediately when returning online or foregrounding.
+    window.addEventListener('pagehide', () => {
+      clearTimeout(muxTimer);
+      clearInterval(muxHeartbeat);
+      if (mux) {
+        const ws = mux;
+        mux = null;
+        try { ws.close(1000, 'pagehide'); } catch {}
+      }
+    });
+    window.addEventListener('online', () => {
+      if (state) {
+        muxRetry = 0;
+        connectMux();
+      }
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (!state) return;
+      if (document.visibilityState === 'visible') {
+        if (!mux || mux.readyState !== 1) {
+          muxRetry = 0;
+          connectMux();
+        } else {
+          muxReqId += 1;
+          try { mux.send(JSON.stringify({ type: 'ping', id: `vis-${muxReqId}` })); } catch { connectMux(); }
+        }
+      }
+    });
+    if (navigator.serviceWorker) {
+      navigator.serviceWorker.addEventListener('message', (ev) => {
+        if (ev.data && ev.data.type === 'open_chat' && ev.data.routeId && state) {
+          openChat(ev.data.routeId);
+        }
+      });
+    }
   }
 
   // Expose minimal pure helpers for automated testing
@@ -1468,6 +2026,9 @@
       buildMuxHello,
       buildMuxSubscribe,
       buildMuxAck,
+      shouldAdvanceCursor,
+      extractTurnCredential,
+      getCallRoutes,
       sealJson,
       openJson,
       tuneSdp,
@@ -1476,26 +2037,27 @@
     };
   }
 
-  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-    navigator.serviceWorker.register('/sw.js').catch(() => undefined);
-  }
-  if (typeof document !== 'undefined' && document.readyState !== 'loading') {
+  function boot() {
     state = loadState();
     wire();
+    const qsChat = new URLSearchParams(location.search || '').get('chat');
+    if (qsChat && state?.contacts?.some((x) => x.routeId === qsChat)) {
+      activeRoute = qsChat;
+    }
     renderApp();
+    updateNotifyButton();
     if (state) {
       void ensurePermanentHandle().catch(() => undefined);
       connectMux();
     }
+  }
+
+  if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+    navigator.serviceWorker.register('/sw.js').catch(() => undefined);
+  }
+  if (typeof document !== 'undefined' && document.readyState !== 'loading') {
+    boot();
   } else if (typeof document !== 'undefined') {
-    document.addEventListener('DOMContentLoaded', () => {
-      state = loadState();
-      wire();
-      renderApp();
-      if (state) {
-      void ensurePermanentHandle().catch(() => undefined);
-      connectMux();
-    }
-    });
+    document.addEventListener('DOMContentLoaded', boot);
   }
 })();

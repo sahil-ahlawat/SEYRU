@@ -78,6 +78,7 @@ export class SeyruWebRtcSession {
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private qualityCtrl: AdaptiveQualityController;
   private routeId: string;
+  private turnRouteId: string;
   private callId: string;
   private video: boolean;
   private preset: CallQualityPreset = 'auto';
@@ -88,8 +89,10 @@ export class SeyruWebRtcSession {
     routeId: string,
     callId: string,
     video: boolean,
+    turnRouteId?: string,
   ) {
     this.routeId = routeId;
+    this.turnRouteId = turnRouteId || routeId;
     this.callId = callId;
     this.video = video;
     this.qualityCtrl = new AdaptiveQualityController(video);
@@ -104,7 +107,7 @@ export class SeyruWebRtcSession {
     readCapability: string,
     relayOnly: boolean,
   ): Promise<RtcPeerConnectionLike> {
-    const turn = await this.gateway.issueTurn(readCapability, this.routeId, this.callId);
+    const turn = await this.gateway.issueTurn(readCapability, this.turnRouteId, this.callId);
     const stream = await rtc.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
@@ -120,8 +123,9 @@ export class SeyruWebRtcSession {
           }
         : false,
     });
+    const turnCredential = turn.password ?? turn.credential ?? '';
     const pc = new rtc.RTCPeerConnection({
-      iceServers: [{ urls: turn.uris, username: turn.username, credential: turn.credential }],
+      iceServers: [{ urls: turn.uris, username: turn.username, credential: turnCredential }],
       iceTransportPolicy: relayOnly ? 'relay' : 'all',
       bundlePolicy: 'max-bundle',
       rtcpMuxPolicy: 'require',

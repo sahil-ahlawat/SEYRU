@@ -48,7 +48,8 @@ export interface InviteConfirmResponse {
 export interface TurnCredentialsResponse {
   uris: string[];
   username: string;
-  credential: string;
+  password?: string;
+  credential?: string;
   ttlSeconds: number;
 }
 

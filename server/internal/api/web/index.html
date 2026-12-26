@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#071719">
 <meta name="referrer" content="no-referrer">
 <title>Seyru · Private Messenger</title>
@@ -21,6 +21,7 @@
     <small>STANDALONE</small>
   </div>
   <div class="header-actions">
+    <button id="btn-notify" class="outline sm" hidden title="Enable notifications">Alerts</button>
     <button id="install" class="outline sm" hidden>Install app</button>
     <button id="btn-settings" class="outline sm" hidden>Profile</button>
   </div>
@@ -148,6 +149,8 @@
     <input id="profile-name-input" placeholder="Your display name (optional)" maxlength="48" autocomplete="off">
     <label class="toggle-row"><span>Share my name with contacts</span><input id="toggle-share-name" type="checkbox" checked></label>
     <label class="toggle-row"><span>Share my photo with contacts</span><input id="toggle-share-photo" type="checkbox" checked></label>
+    <label class="toggle-row"><span>Message &amp; call alerts</span><input id="toggle-notifications" type="checkbox"></label>
+    <label class="toggle-row"><span>Show contact name in alert</span><input id="toggle-notify-name" type="checkbox"></label>
     <button id="btn-profile-save" class="primary">Save & sync profile</button>
     <div class="divider">Privacy mode</div>
     <select id="mode-select">
@@ -185,6 +188,20 @@
       <button id="btn-call-end" class="danger-btn">End</button>
     </div>
   </div>
+</dialog>
+
+<dialog id="dlg-media" class="media-lightbox" aria-label="Media viewer">
+  <div class="lightbox-bar">
+    <div class="lightbox-title-wrap">
+      <span id="lightbox-title">Media</span>
+      <span id="lightbox-badge" class="pill warn" hidden>View once</span>
+    </div>
+    <div class="lightbox-actions">
+      <a id="lightbox-download" class="outline sm lightbox-dl" download>Save</a>
+      <button id="btn-lightbox-close" class="icon-circle" aria-label="Close media viewer">×</button>
+    </div>
+  </div>
+  <div id="lightbox-stage" class="lightbox-stage"></div>
 </dialog>
 
 <div id="toast" class="toast" hidden></div>

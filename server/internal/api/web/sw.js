@@ -1,4 +1,4 @@
-const CACHE_NAME = 'seyru-shell-v6';
+const CACHE_NAME = 'seyru-shell-v7';
 const SHELL_FILES = [
   '/',
   '/style.css',
@@ -46,5 +46,26 @@ self.addEventListener('fetch', (event) => {
         return res;
       })
       .catch(async () => (await caches.open(CACHE_NAME)).match(u.pathname)),
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const routeId = (event.notification.data && event.notification.data.routeId) || '';
+  const targetUrl = routeId ? `/?chat=${encodeURIComponent(routeId)}` : '/';
+  event.waitUntil(
+    (async () => {
+      const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+      for (const client of wins) {
+        if ('focus' in client) {
+          await client.focus();
+          client.postMessage({ type: 'open_chat', routeId });
+          return;
+        }
+      }
+      if (self.clients.openWindow) {
+        await self.clients.openWindow(targetUrl);
+      }
+    })(),
   );
 });

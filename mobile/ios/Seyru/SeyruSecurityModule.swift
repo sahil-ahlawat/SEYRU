@@ -1508,7 +1508,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             if isMax { volatileReplayIds.insert(replayKey) }
             else { database?.recordReplayMarker(marker:replayKey, expiresAtMs:nowMs + 48 * 60 * 60_000) }
             if decKind == "call" {
-                resolve(["handled": true, "callSignal": decBody])
+                resolve(["handled": true, "routeId": effectiveRouteId, "callSignal": decBody])
                 return
             }
             if decKind == "profile" {
@@ -1523,14 +1523,14 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             }
             if decKind == "attachment" {
                 let body = try mediaBody(effectiveRouteId, decBody, key, incoming: true, live: liveOnly)
-                resolve(["handled": true, "attachment": body])
+                resolve(["handled": true, "routeId": effectiveRouteId, "attachment": body])
                 return
             }
             if decKind == "receipt" {
                 let targetId = decBody
                 if let (handle, isVol) = deliveryToHandleMap[targetId] {
                     if isVol {
-                        if var list = volatileMaxMessages[routeId],
+                        if var list = volatileMaxMessages[effectiveRouteId],
                            let idx = list.firstIndex(where: { $0.0.messageHandle == handle }) {
                             let old = list[idx].0
                             let updated = MessageRow(
@@ -1546,9 +1546,9 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                                 expiresAtMs: old.expiresAtMs
                             )
                             list[idx] = (updated, list[idx].1)
-                            volatileMaxMessages[routeId] = list
+                            volatileMaxMessages[effectiveRouteId] = list
                             deliveryToHandleMap.removeValue(forKey:targetId)
-                            resolve(["handled":true,"message":messageRowToDict(updated,ephemeralLabel:list[idx].1)])
+                            resolve(["handled":true,"routeId":effectiveRouteId,"message":messageRowToDict(updated,ephemeralLabel:list[idx].1)])
                             return
                         }
                     } else if let row = database?.getMessage(messageHandle:handle), row.routeId == effectiveRouteId, row.direction == "out" {
@@ -1556,7 +1556,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                         deliveryToHandleMap.removeValue(forKey:targetId)
                         if let updated = database?.getMessage(messageHandle:handle) {
                             let pt = try? database?.unseal(masterKey:key,combined:row.sealedPayload)
-                            resolve(["handled":true,"message":messageRowToDict(updated,ephemeralLabel:pt.flatMap { String(data:$0,encoding:.utf8) })])
+                            resolve(["handled":true,"routeId":effectiveRouteId,"message":messageRowToDict(updated,ephemeralLabel:pt.flatMap { String(data:$0,encoding:.utf8) })])
                             return
                         }
                     }
@@ -1603,6 +1603,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
 
             var out: [String: Any] = [
                 "handled": true,
+                "routeId": effectiveRouteId,
                 "message": messageRowToDict(row, ephemeralLabel: decBody),
                 "receiptForDeliveryId": deliveryId,
             ]

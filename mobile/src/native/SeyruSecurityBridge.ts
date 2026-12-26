@@ -75,6 +75,7 @@ export interface SeyruNativeModuleSpec {
   ): Promise<{
     handled: boolean;
     message?: OpaqueMessageHandle;
+    routeId?: string;
     attachment?: string;
     profileUpdatedRouteId?: string;
     callSignal?: string;
@@ -393,6 +394,7 @@ export class SeyruSecurityBridge {
   ): Promise<{
     handled: boolean;
     message?: OpaqueMessageHandle;
+    routeId?: string;
     attachment?: string;
     profileUpdatedRouteId?: string;
     callSignal?: string;

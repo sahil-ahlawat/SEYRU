@@ -2176,13 +2176,19 @@
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         recChunks = [];
-        const mr = new MediaRecorder(stream);
+        const mimePrefs = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
+        const chosenMime = (typeof MediaRecorder.isTypeSupported === 'function')
+          ? (mimePrefs.find((t) => MediaRecorder.isTypeSupported(t)) || '')
+          : '';
+        const mr = chosenMime ? new MediaRecorder(stream, { mimeType: chosenMime }) : new MediaRecorder(stream);
         recorder = mr;
         mr.ondataavailable = (e) => { if (e.data.size) recChunks.push(e.data); };
         mr.onstop = async () => {
           stream.getTracks().forEach((t) => t.stop());
-          const blob = new Blob(recChunks, { type: mr.mimeType || 'audio/webm' });
-          await sendEncryptedBlob(c, blob, `voice-${Date.now()}.webm`, blob.type, false).catch(() => toast('Voice note failed.'));
+          const realMime = mr.mimeType || chosenMime || 'audio/webm';
+          const ext = realMime.includes('mp4') ? 'm4a' : 'webm';
+          const blob = new Blob(recChunks, { type: realMime });
+          await sendEncryptedBlob(c, blob, `voice-${Date.now()}.${ext}`, realMime, false);
         };
         mr.start();
         $('btn-mic').textContent = 'Stop';

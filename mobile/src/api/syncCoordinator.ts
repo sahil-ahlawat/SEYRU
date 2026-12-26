@@ -502,10 +502,11 @@ export class SeyruSyncCoordinator {
       if (gen !== this.activeGeneration) {
         return;
       }
+      const targetRouteId = res.routeId || res.message?.routeId || res.profileUpdatedRouteId || env.routeId;
       if (res.callSignal) {
         try {
           const parsed = JSON.parse(res.callSignal) as CallSignalPayload;
-          this.callbacks.onCallSignal?.(env.routeId, parsed);
+          this.callbacks.onCallSignal?.(targetRouteId, parsed);
         } catch {
           // Ignore malformed signaling payload
         }
@@ -514,11 +515,11 @@ export class SeyruSyncCoordinator {
         this.callbacks.onProfileUpdated?.(res.profileUpdatedRouteId);
       }
       if (res.attachment) {
-        const session = await this.media(env.routeId, gen);
+        const session = await this.media(targetRouteId, gen);
         const before = session.items.length;
         await session.receive(res.attachment, env.liveOnly);
         if (!session.visible && before !== session.items.length && this.activeGeneration === gen) {
-          this.callbacks.onAttachment?.(env.routeId, session.items.some(x => x.state === 'pending'));
+          this.callbacks.onAttachment?.(targetRouteId, session.items.some(x => x.state === 'pending'));
         }
       }
       // Update durable cursor ONLY for SQLite-persisted envelopes; acknowledge server over /v1/mux
@@ -529,17 +530,17 @@ export class SeyruSyncCoordinator {
       this.queueAck(env.routeId, env.deliveryId);
 
       if (res.handled && res.message) {
-        this.callbacks.onMessageUpdated?.(env.routeId, res.message);
+        this.callbacks.onMessageUpdated?.(targetRouteId, res.message);
       }
 
       // Send real end-to-end encrypted delivery receipt back over Signal session
       if (res.peerWriteRouteId) {
-        this.peerRouteIds.set(env.routeId, res.peerWriteRouteId);
+        this.peerRouteIds.set(targetRouteId, res.peerWriteRouteId);
       }
       if (res.receiptForDeliveryId && res.peerWriteRouteId && res.peerWriteCapability) {
         const receiptDeliveryId = generateDeliveryId();
         const prep = await this.bridge.prepareOutgoingSignalEnvelope(
-          env.routeId,
+          targetRouteId,
           'receipt',
           res.receiptForDeliveryId,
           receiptDeliveryId,

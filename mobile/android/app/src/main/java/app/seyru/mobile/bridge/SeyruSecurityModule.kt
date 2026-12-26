@@ -1648,7 +1648,10 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             }
             if (isMax) volatileReplayIds.add(replayKey)
             else database.recordReplayMarker(replayKey, now + 48 * 60 * 60_000L)
-            val res = Arguments.createMap().apply { putBoolean("handled", true) }
+            val res = Arguments.createMap().apply {
+                putBoolean("handled", true)
+                putString("routeId", effectiveRouteId)
+            }
             if (decKind == "call") {
                 res.putString("callSignal", decBody)
                 promise.resolve(res)

@@ -22,6 +22,6 @@ describe('Design tokens & localization compliance (P01-P10, AGENTS.md)', () => {
     ]) {
       expect(serialized).not.toContain(forbidden);
     }
-    expect(en.brand.tagline).toBe('Just between us.');
+    expect(en.brand.tagline).toBe('Direct. Encrypted. Effortless.');
   });
 });

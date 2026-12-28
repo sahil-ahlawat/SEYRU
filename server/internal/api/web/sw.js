@@ -1,4 +1,4 @@
-const CACHE_NAME = 'seyru-shell-v8';
+const CACHE_NAME = 'seyru-shell-v9';
 const SHELL_FILES = [
   '/',
   '/style.css',

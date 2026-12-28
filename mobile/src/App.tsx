@@ -58,6 +58,8 @@ export function App(): React.JSX.Element {
   const pendingCallRef = useRef<{ routeId: string; callId: string; video: boolean; offerSdp?: string } | null>(null);
   const outgoingCallMetaRef = useRef<{ routeId: string; callId: string; relayOnly: boolean; video: boolean } | null>(null);
   const [callQualityStage, setCallQualityStage] = useState<CallQualityStageId>('balanced_video');
+  const [callStreams, setCallStreams] = useState<{ localUrl: string; remoteUrl: string }>({ localUrl: '', remoteUrl: '' });
+  const [retentionByRoute, setRetentionByRoute] = useState<Record<string, 'after_view' | '6h' | '24h'>>({});
   const [voiceHandle, setVoiceHandle] = useState<string | null>(null);
   const handleCallSignalRef = useRef<((routeId: string, signal: CallSignalPayload) => void) | null>(null);
   if (!syncRef.current) {
@@ -76,6 +78,9 @@ export function App(): React.JSX.Element {
       },
       onCallSignal: (routeId, signal) => {
         handleCallSignalRef.current?.(routeId, signal);
+      },
+      onRetentionChanged: (routeId, mode) => {
+        setRetentionByRoute((prev) => ({ ...prev, [routeId]: mode }));
       },
       onConnectivityChanged: (network) => dispatch({ type: 'SET_NETWORK', network }),
     });
@@ -660,6 +665,8 @@ export function App(): React.JSX.Element {
           peerPhotoUri={contact?.peerPhotoDataUri}
           mode={state.guard.mode}
           call={activeCall}
+          localStreamUrl={callStreams.localUrl}
+          remoteStreamUrl={callStreams.remoteUrl}
           qualityStage={callQualityStage}
           onChangeQualityPreset={(preset) => {
             void rtcRef.current?.setQualityPreset(preset);
@@ -678,10 +685,12 @@ export function App(): React.JSX.Element {
                     {
                       sendSignal: (rid, sig) => syncRef.current!.sendCallSignal(rid, sig, state.guard.sessionGeneration),
                       onStageChanged: (stage) => setCallQualityStage(stage),
+                      onStreamChanged: (s) => setCallStreams(s),
                       onRemoteEnded: () => {
                         rtcRef.current = null;
                         activeServerCallIdRef.current = null;
                         pendingCallRef.current = null;
+                        setCallStreams({ localUrl: '', remoteUrl: '' });
                         dispatch({ type: 'CALL_UPDATED', call: null });
                         dispatch({ type: 'NAVIGATE', route: { name: 'chat', routeId: r.routeId } });
                       },
@@ -716,6 +725,7 @@ export function App(): React.JSX.Element {
             rtcRef.current = null;
             pendingCallRef.current = null;
             outgoingCallMetaRef.current = null;
+            setCallStreams({ localUrl: '', remoteUrl: '' });
             activeServerCallIdRef.current = null;
             if (serverCallId) {
               void syncRef.current?.endServerCall(r.routeId, serverCallId);
@@ -778,6 +788,7 @@ export function App(): React.JSX.Element {
             rtcRef.current = null;
             pendingCallRef.current = null;
             outgoingCallMetaRef.current = null;
+            setCallStreams({ localUrl: '', remoteUrl: '' });
             activeServerCallIdRef.current = null;
             if (serverCallId) {
               void syncRef.current?.endServerCall(r.routeId, serverCallId);
@@ -968,10 +979,12 @@ export function App(): React.JSX.Element {
                     {
                       sendSignal: (rid, sig) => syncRef.current!.sendCallSignal(rid, sig, state.guard.sessionGeneration),
                       onStageChanged: (stage) => setCallQualityStage(stage),
+                      onStreamChanged: (s) => setCallStreams(s),
                       onRemoteEnded: () => {
                         rtcRef.current = null;
                         activeServerCallIdRef.current = null;
                         outgoingCallMetaRef.current = null;
+                        setCallStreams({ localUrl: '', remoteUrl: '' });
                         dispatch({ type: 'CALL_UPDATED', call: null });
                         dispatch({ type: 'NAVIGATE', route: { name: 'chat', routeId: r.routeId } });
                       },
@@ -1009,10 +1022,12 @@ export function App(): React.JSX.Element {
                     {
                       sendSignal: (rid, sig) => syncRef.current!.sendCallSignal(rid, sig, state.guard.sessionGeneration),
                       onStageChanged: (stage) => setCallQualityStage(stage),
+                      onStreamChanged: (s) => setCallStreams(s),
                       onRemoteEnded: () => {
                         rtcRef.current = null;
                         activeServerCallIdRef.current = null;
                         outgoingCallMetaRef.current = null;
+                        setCallStreams({ localUrl: '', remoteUrl: '' });
                         dispatch({ type: 'CALL_UPDATED', call: null });
                         dispatch({ type: 'NAVIGATE', route: { name: 'chat', routeId: r.routeId } });
                       },
@@ -1042,6 +1057,13 @@ export function App(): React.JSX.Element {
               route: { name: 'contactDetails', routeId: r.routeId },
             })
           }
+          retentionMode={retentionByRoute[r.routeId] ?? 'after_view'}
+          onChangeRetention={(nextMode) => {
+            setRetentionByRoute((prev) => ({ ...prev, [r.routeId]: nextMode }));
+            void syncRef.current
+              ?.sendRetentionMode(r.routeId, nextMode, state.guard.sessionGeneration)
+              .catch(() => undefined);
+          }}
           onBack={() => {
             if (state.guard.mode === 'maximum' || contact.strictestMode === 'maximum') {
               syncRef.current?.setMaximumConversationLive(

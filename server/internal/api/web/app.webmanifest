@@ -1,7 +1,7 @@
 {
-  "name": "Seyru – Private Messenger",
+  "name": "Seyru – Secure Messaging",
   "short_name": "Seyru",
-  "description": "Standalone end-to-end encrypted one-to-one messaging, media, voice notes, and calls.",
+  "description": "End-to-end encrypted direct messaging, media, voice notes, and HD calls.",
   "display": "standalone",
   "id": "./",
   "start_url": "./",

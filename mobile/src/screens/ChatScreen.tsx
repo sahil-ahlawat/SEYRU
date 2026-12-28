@@ -45,6 +45,8 @@ interface ChatScreenProps {
   isRecordingVoice?: boolean;
   onStartVoiceCall: () => void;
   onStartVideoCall: () => void;
+  retentionMode?: 'after_view' | '6h' | '24h';
+  onChangeRetention?: (mode: 'after_view' | '6h' | '24h') => void;
   onOpenContactDetails: () => void;
   onBack: () => void;
   onLockNow: () => void;
@@ -90,6 +92,8 @@ export function ChatScreen({
   isRecordingVoice = false,
   onStartVoiceCall,
   onStartVideoCall,
+  retentionMode = 'after_view',
+  onChangeRetention,
   onOpenContactDetails,
   onBack,
   onLockNow,
@@ -175,9 +179,40 @@ export function ChatScreen({
           <Banner message={en.inbox.offlineBanner} tone="warning" />
         ) : null}
 
-        <Text style={styles.readClearNotice} allowFontScaling maxFontSizeMultiplier={1.8}>
-          {en.chat.readClearNotice}
-        </Text>
+        <View style={styles.retentionRow}>
+          <Text style={styles.readClearNotice} allowFontScaling maxFontSizeMultiplier={1.8}>
+            {retentionMode === '6h'
+              ? en.chat.readClear6h
+              : retentionMode === '24h'
+                ? en.chat.readClear24h
+                : en.chat.readClearNotice}
+          </Text>
+          {onChangeRetention ? (
+            <View style={styles.retentionPills}>
+              {([
+                ['after_view', 'View'],
+                ['6h', '6h'],
+                ['24h', '24h'],
+              ] as const).map(([id, lbl]) => {
+                const active = retentionMode === id;
+                return (
+                  <Pressable
+                    key={id}
+                    testID={`retention-${id}`}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: active }}
+                    onPress={() => onChangeRetention(id)}
+                    style={[styles.retentionChip, active ? styles.retentionChipActive : undefined]}
+                  >
+                    <Text style={[styles.retentionChipText, active ? styles.retentionChipTextActive : undefined]}>
+                      {lbl}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          ) : null}
+        </View>
 
         <FlatList
           data={messages}
@@ -354,11 +389,41 @@ const styles = StyleSheet.create({
   dangerText: {
     color: tokens.colors.danger,
   },
+  retentionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: tokens.space.sm,
+    paddingVertical: tokens.space.xs,
+  },
+  retentionPills: {
+    flexDirection: 'row',
+    gap: 4,
+  },
+  retentionChip: {
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 99,
+    backgroundColor: tokens.colors.surface,
+    borderWidth: 1,
+    borderColor: 'rgba(166, 242, 206, 0.16)',
+  },
+  retentionChipActive: {
+    backgroundColor: tokens.colors.mint,
+    borderColor: tokens.colors.mint,
+  },
+  retentionChipText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: tokens.colors.muted,
+  },
+  retentionChipTextActive: {
+    color: tokens.colors.onMint,
+  },
   readClearNotice: {
     color: tokens.colors.muted,
     fontSize: tokens.type.small,
-    textAlign: 'center',
-    paddingVertical: tokens.space.xs,
+    flexShrink: 1,
   },
   listContent: {
     flexGrow: 1,

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
 <meta name="theme-color" content="#071719">
 <meta name="referrer" content="no-referrer">
-<title>Seyru · Private Messenger</title>
+<title>Seyru · Secure Messaging</title>
 <link rel="manifest" href="/app.webmanifest">
 <link rel="apple-touch-icon" href="/icon-180.png">
 <link rel="icon" href="/mark.svg">
@@ -30,9 +30,9 @@
 <main id="welcome" class="center-screen">
   <div class="hero">
     <div class="mark-orb"><img src="/mark.svg" alt="" width="64" height="64"></div>
-    <h1>Just between us.</h1>
-    <p class="lead">Standalone end-to-end encrypted messaging, media, voice notes, and audio/video calls. No phone link, phone number, or email required.</p>
-    <button id="btn-create-id" class="primary">Start using Seyru</button>
+    <h1>Direct. Encrypted. Effortless.</h1>
+    <p class="lead">End-to-end encrypted messaging, media, voice notes, and HD calls. No phone number or email required.</p>
+    <button id="btn-create-id" class="primary">Get started</button>
     <p class="tiny">Your cryptographic identity lives only in this browser. Install it to your home screen or desktop for instant app access.</p>
   </div>
 </main>
@@ -69,6 +69,11 @@
           <span id="peer-sub" class="tiny">End-to-end encrypted</span>
         </div>
         <div class="chat-actions">
+          <select id="chat-retention" class="retention-select" title="Message retention" aria-label="Message retention">
+            <option value="after_view">After view</option>
+            <option value="6h">6h after view</option>
+            <option value="24h">24h after view</option>
+          </select>
           <button id="btn-call-audio" class="icon-circle" title="Voice call" aria-label="Voice call">
             <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.8 19.8 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.12.9.33 1.78.63 2.63a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.45-1.2a2 2 0 0 1 2.11-.45c.85.3 1.73.51 2.63.63A2 2 0 0 1 22 16.92z"/></svg>
           </button>
@@ -171,29 +176,36 @@
   </div>
 </dialog>
 
-<dialog id="dlg-call" class="sheet call-sheet">
-  <div class="stack center">
-    <h2 id="call-peer">Call</h2>
-    <div id="call-state" class="pill">Connecting…</div>
-    <div class="video-grid">
-      <video id="remote-video" autoplay playsinline></video>
-      <video id="local-video" autoplay muted playsinline></video>
+<dialog id="dlg-call" class="call-fullscreen" aria-label="Call">
+  <div class="call-stage">
+    <video id="remote-video" autoplay playsinline></video>
+    <div id="call-audio-stage" class="call-audio-stage" hidden>
+      <div id="call-avatar" class="avatar call-avatar">?</div>
     </div>
-    <div class="quality-row">
-      <label class="tiny" for="call-quality">Quality:</label>
-      <select id="call-quality">
-        <option value="auto">Auto (adapts both ends)</option>
-        <option value="low_audio">Audio saver (16 kbps)</option>
-        <option value="saver_video">Data saver (180p)</option>
-        <option value="balanced_video">Balanced (360p)</option>
-        <option value="hd_video">HD (720p)</option>
-      </select>
+    <video id="local-video" autoplay muted playsinline></video>
+    <div class="call-topbar">
+      <div class="call-meta">
+        <h2 id="call-peer">Call</h2>
+        <div id="call-state" class="pill">Connecting…</div>
+      </div>
+      <div class="call-top-actions">
+        <select id="call-quality" class="call-quality-select" aria-label="Call quality">
+          <option value="auto">Auto</option>
+          <option value="low_audio">Audio</option>
+          <option value="saver_video">180p</option>
+          <option value="balanced_video">360p</option>
+          <option value="hd_video">720p</option>
+        </select>
+        <button id="btn-call-fullscreen" class="icon-circle call-glass-btn" title="Toggle full screen" aria-label="Toggle full screen">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+        </button>
+      </div>
     </div>
-    <div class="btn-row">
-      <button id="btn-call-accept" class="primary" hidden>Accept</button>
-      <button id="btn-call-mute" class="outline">Mute</button>
-      <button id="btn-call-cam" class="outline">Camera</button>
-      <button id="btn-call-end" class="danger-btn">End</button>
+    <div class="call-dock">
+      <button id="btn-call-accept" class="primary call-dock-btn" hidden>Accept</button>
+      <button id="btn-call-mute" class="call-glass-btn call-dock-btn">Mute</button>
+      <button id="btn-call-cam" class="call-glass-btn call-dock-btn">Camera</button>
+      <button id="btn-call-end" class="danger-btn call-dock-btn">End</button>
     </div>
   </div>
 </dialog>

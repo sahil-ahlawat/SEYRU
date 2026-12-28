@@ -73,7 +73,7 @@ describe('Visual & accessibility invariants across all screens (T11, P01-P10)', 
       tree = renderer.create(React.createElement(App));
     });
     const text = JSON.stringify(tree?.toJSON());
-    expect(text).toContain('Just between us.');
+    expect(text).toContain('Direct. Encrypted. Effortless.');
     expect(text).toContain('Create private profile');
     expect(text).not.toContain('Mira Rao');
   });

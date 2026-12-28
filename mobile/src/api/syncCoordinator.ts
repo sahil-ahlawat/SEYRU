@@ -14,6 +14,7 @@ export interface SyncCoordinatorCallbacks {
   onAttachment?: (route: string, unread: boolean) => void;
   onProfileUpdated?: (routeId: string) => void;
   onCallSignal?: (routeId: string, signal: CallSignalPayload) => void;
+  onRetentionChanged?: (routeId: string, mode: 'after_view' | '6h' | '24h') => void;
   onRouteClosed?: (routeId: string, reason: string) => void;
   onSyncError?: (routeId: string, error: string) => void;
 }
@@ -356,6 +357,33 @@ export class SeyruSyncCoordinator {
     }
   }
 
+  async sendRetentionMode(
+    routeId: string,
+    mode: 'after_view' | '6h' | '24h',
+    generation: number,
+  ): Promise<void> {
+    this.activeGeneration = generation;
+    const deliveryId = generateDeliveryId();
+    const prepared = await this.bridge.prepareOutgoingSignalEnvelope(
+      routeId,
+      'retention',
+      mode,
+      deliveryId,
+      generation,
+    );
+    if (prepared.peerRouteId) {
+      this.peerRouteIds.set(routeId, prepared.peerRouteId);
+    }
+    await this.gateway.postEnvelope(
+      prepared.writeCapability,
+      prepared.peerRouteId,
+      deliveryId,
+      prepared.envelopeBase64,
+      prepared.liveOnly,
+      'message',
+    );
+  }
+
   async sendCallSignal(routeId: string, signal: CallSignalPayload, generation: number): Promise<void> {
     this.activeGeneration = generation;
     const deliveryId = generateDeliveryId();
@@ -513,6 +541,9 @@ export class SeyruSyncCoordinator {
       }
       if (res.profileUpdatedRouteId) {
         this.callbacks.onProfileUpdated?.(res.profileUpdatedRouteId);
+      }
+      if (res.retentionMode === 'after_view' || res.retentionMode === '6h' || res.retentionMode === '24h') {
+        this.callbacks.onRetentionChanged?.(targetRouteId, res.retentionMode);
       }
       if (res.attachment) {
         const session = await this.media(targetRouteId, gen);

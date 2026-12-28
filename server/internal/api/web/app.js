@@ -694,6 +694,7 @@
         renderAvatar($('peer-avatar'), c.alias, c.peerPhoto);
         $('peer-name').textContent = c.alias;
         $('peer-sub').textContent = c.peerName && c.peerName !== c.alias ? `~${c.peerName} · Encrypted` : 'End-to-end encrypted';
+        if ($('chat-retention')) $('chat-retention').value = normalizeRetention(c.retention);
         renderMessages(c);
         return;
       }
@@ -781,13 +782,86 @@
     return a;
   }
 
+  const RETENTION_MS = { after_view: 0, '6h': 6 * 3600_000, '24h': 24 * 3600_000 };
+  const normalizeRetention = (v) => (v === '6h' || v === '24h' ? v : 'after_view');
+  const retentionLabel = (v) => (
+    v === '6h' ? 'Messages clear 6 hours after view'
+      : v === '24h' ? 'Messages clear 24 hours after view'
+        : 'Messages clear after view'
+  );
+
+  function filterExpiredMessages(messages, mode, now, leaving) {
+    const mMode = normalizeRetention(mode);
+    const keep = [];
+    const removed = [];
+    for (const m of messages || []) {
+      const isUnsent = m.out && (m.status === 'sending' || m.status === 'failed');
+      const isUnopenedOnce = m.kind === 'media' && m.once && !m.out && !m.opened;
+      if (isUnsent || isUnopenedOnce || !m.viewedAt) {
+        keep.push(m);
+        continue;
+      }
+      if (mMode === 'after_view') {
+        if (leaving) removed.push(m);
+        else keep.push(m);
+      } else {
+        const ttl = RETENTION_MS[mMode];
+        if (now >= m.viewedAt + ttl) removed.push(m);
+        else keep.push(m);
+      }
+    }
+    return { keep, removed };
+  }
+
+  function markChatMessagesViewed(c, now = Date.now()) {
+    if (!c || !Array.isArray(c.messages)) return false;
+    let changed = false;
+    for (const m of c.messages) {
+      if (m.viewedAt) continue;
+      if (m.out && (m.status === 'sending' || m.status === 'failed')) continue;
+      if (m.kind === 'media' && m.once && !m.out && !m.opened) continue;
+      m.viewedAt = now;
+      changed = true;
+    }
+    return changed;
+  }
+
+  function sweepContactMessages(c, leaving = false, now = Date.now()) {
+    if (!c || !Array.isArray(c.messages) || !c.messages.length) return false;
+    const { keep, removed } = filterExpiredMessages(c.messages, c.retention, now, leaving);
+    if (!removed.length) return false;
+    c.messages = keep;
+    for (const m of removed) {
+      if (m.kind === 'media' && m.id) void idbDeleteBlob(m.id);
+    }
+    return true;
+  }
+
+  function sweepAllContacts(leavingAll = false, now = Date.now()) {
+    if (!state || !Array.isArray(state.contacts)) return false;
+    let dirty = false;
+    for (const c of state.contacts) {
+      const leaving = leavingAll || activeRoute !== c.routeId;
+      if (sweepContactMessages(c, leaving, now)) dirty = true;
+    }
+    if (dirty) saveState();
+    return dirty;
+  }
+
   function renderMessages(c) {
     const box = $('messages');
     box.replaceChildren();
+    const rBanner = document.createElement('div');
+    rBanner.className = 'retention-banner';
+    rBanner.textContent = retentionLabel(normalizeRetention(c.retention));
+    box.append(rBanner);
+    if (activeRoute === c.routeId && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
+      if (markChatMessagesViewed(c)) saveState();
+    }
     if (!(c.messages || []).length) {
       const intro = document.createElement('div');
       intro.className = 'enc-banner';
-      intro.textContent = 'Messages, media, voice notes, and calls are end-to-end encrypted. Say hi!';
+      intro.textContent = 'Messages, media, voice notes, and HD calls are end-to-end encrypted.';
       box.append(intro);
       return;
     }
@@ -965,9 +1039,16 @@
   }
 
   function openChat(routeId) {
+    if (activeRoute && activeRoute !== routeId && state) {
+      const prev = state.contacts.find((x) => x.routeId === activeRoute);
+      if (prev && sweepContactMessages(prev, true)) saveState();
+    }
     activeRoute = routeId;
     const c = state.contacts.find((x) => x.routeId === routeId);
-    if (c) c.unread = 0;
+    if (c) {
+      sweepContactMessages(c, false);
+      c.unread = 0;
+    }
     saveState();
     renderApp();
   }
@@ -1224,6 +1305,11 @@
       const targetId = msg.target || msg.body;
       const m = (c.messages || []).find((x) => x.id === targetId);
       if (m) m.opened = true;
+    } else if (msg.type === 'retention') {
+      const nextMode = normalizeRetention(msg.mode || msg.body);
+      c.retention = nextMode;
+      sweepContactMessages(c, false);
+      toast(retentionLabel(nextMode));
     } else if (msg.type === 'profile') {
       let p = msg;
       if (typeof msg.body === 'string' && msg.body.startsWith('{')) {
@@ -1876,6 +1962,9 @@
       $('btn-call-accept').hidden = true;
       $('btn-call-mute').textContent = 'Mute';
       $('btn-call-cam').textContent = video ? 'Camera off' : 'Camera on';
+      if ($('call-audio-stage')) $('call-audio-stage').hidden = video;
+      if ($('call-avatar')) renderAvatar($('call-avatar'), c.alias, c.peerPhoto);
+      $('local-video').hidden = !video;
       $('dlg-call').showModal();
     } catch (err) {
       const msg = err && err.message ? err.message : '';
@@ -1943,6 +2032,9 @@
       $('btn-call-accept').hidden = false;
       $('btn-call-mute').textContent = 'Mute';
       $('btn-call-cam').textContent = msg.video ? 'Camera off' : 'Camera on';
+      if ($('call-audio-stage')) $('call-audio-stage').hidden = Boolean(msg.video);
+      if ($('call-avatar')) renderAvatar($('call-avatar'), c.alias, c.peerPhoto);
+      $('local-video').hidden = !msg.video;
       $('dlg-call').showModal();
       const alertTitle = state.notifyShowName ? (c.alias || 'Seyru') : 'Seyru';
       void notifyUser({ title: alertTitle, body: msg.video ? 'Incoming video call' : 'Incoming voice call', routeId: c.routeId, isCall: true, force: true });
@@ -2022,6 +2114,7 @@
     $('local-video').srcObject = null;
     $('remote-video').srcObject = null;
     callState = null;
+    if (document.fullscreenElement) { document.exitFullscreen?.().catch(() => undefined); }
     if ($('dlg-call').open) $('dlg-call').close();
   }
 
@@ -2102,7 +2195,35 @@
       }
     };
     $('btn-copy-id').onclick = () => navigator.clipboard?.writeText($('pair-short-code').textContent).then(() => toast('Seyru ID copied'));
-    $('btn-back-list').onclick = () => { activeRoute = null; renderApp(); };
+    $('btn-back-list').onclick = () => {
+      if (activeRoute && state) {
+        const prev = state.contacts.find((x) => x.routeId === activeRoute);
+        if (prev && sweepContactMessages(prev, true)) saveState();
+      }
+      activeRoute = null;
+      renderApp();
+    };
+    if ($('chat-retention')) {
+      $('chat-retention').onchange = async () => {
+        const c = state?.contacts.find((x) => x.routeId === activeRoute);
+        if (!c) return;
+        const nextMode = normalizeRetention($('chat-retention').value);
+        c.retention = nextMode;
+        sweepContactMessages(c, false);
+        saveState();
+        renderMessages(c);
+        toast(retentionLabel(nextMode));
+        await sendEnvelope(c, { type: 'retention', mode: nextMode }).catch(() => undefined);
+      };
+    }
+    if ($('btn-call-fullscreen')) {
+      $('btn-call-fullscreen').onclick = () => {
+        const el = $('dlg-call');
+        if (!el) return;
+        if (document.fullscreenElement) document.exitFullscreen?.().catch(() => undefined);
+        else el.requestFullscreen?.().catch(() => undefined);
+      };
+    }
 
     let previewThumbUrl = '';
     const clearAttachPreview = () => {
@@ -2307,6 +2428,8 @@
       callState.camOn = !callState.camOn;
       callState.stream.getVideoTracks().forEach((t) => { t.enabled = callState.camOn; });
       $('btn-call-cam').textContent = callState.camOn ? 'Camera off' : 'Camera on';
+      if ($('call-audio-stage')) $('call-audio-stage').hidden = callState.camOn;
+      $('local-video').hidden = !callState.camOn;
     };
     $('call-quality').onchange = () => applyQuality($('call-quality').value);
 
@@ -2324,6 +2447,7 @@
     // Lifecycle hooks: drop socket cleanly on pagehide so server immediately queues offline SQLite + push,
     // and reconnect immediately when returning online or foregrounding.
     window.addEventListener('pagehide', () => {
+      if (state) sweepAllContacts(true);
       clearTimeout(muxTimer);
       clearInterval(muxHeartbeat);
       if (mux) {
@@ -2340,7 +2464,12 @@
     });
     document.addEventListener('visibilitychange', () => {
       if (!state) return;
+      if (document.visibilityState === 'hidden') {
+        sweepAllContacts(true);
+        return;
+      }
       if (document.visibilityState === 'visible') {
+        if (sweepAllContacts(false)) renderApp();
         if (!mux || mux.readyState !== 1) {
           muxRetry = 0;
           connectMux();
@@ -2374,6 +2503,8 @@
       getCallRoutes,
       decodeStoredMediaRecord,
       formatFileSize,
+      normalizeRetention,
+      filterExpiredMessages,
       sealJson,
       openJson,
       tuneSdp,
@@ -2385,6 +2516,7 @@
   function boot() {
     state = loadState();
     requestPersistentStorage();
+    if (state) sweepAllContacts(true);
     wire();
     const qsChat = new URLSearchParams(location.search || '').get('chat');
     if (qsChat && state?.contacts?.some((x) => x.routeId === qsChat)) {
@@ -2392,6 +2524,9 @@
     }
     renderApp();
     updateNotifyButton();
+    setInterval(() => {
+      if (state && sweepAllContacts(false)) renderApp();
+    }, 30_000);
     if (state) {
       void ensurePermanentHandle().catch(() => undefined);
       connectMux();

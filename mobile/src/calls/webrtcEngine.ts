@@ -24,6 +24,7 @@ export interface WebRtcCallbacks {
   onStageChanged?: (stage: CallQualityStageId) => void;
   onRemoteEnded?: (callId: string) => void;
   onStateChanged?: (state: 'connecting' | 'active' | 'reconnecting' | 'ended') => void;
+  onStreamChanged?: (streams: { localUrl: string; remoteUrl: string }) => void;
 }
 
 type RtcModule = {
@@ -36,7 +37,12 @@ type RtcModule = {
 };
 
 type RtcTrackLike = { kind: string; enabled: boolean; stop: () => void; _switchCamera?: () => void };
-type RtcMediaStreamLike = { getTracks: () => RtcTrackLike[]; getAudioTracks: () => RtcTrackLike[]; getVideoTracks: () => RtcTrackLike[] };
+type RtcMediaStreamLike = {
+  getTracks: () => RtcTrackLike[];
+  getAudioTracks: () => RtcTrackLike[];
+  getVideoTracks: () => RtcTrackLike[];
+  toURL?: () => string;
+};
 type RtcSenderLike = {
   track?: RtcTrackLike | null;
   getParameters: () => { encodings?: Array<{ maxBitrate?: number; maxFramerate?: number; scaleResolutionDownBy?: number }> };
@@ -53,6 +59,7 @@ type RtcPeerConnectionLike = {
   addIceCandidate: (cand: unknown) => Promise<void>;
   close: () => void;
   onicecandidate?: ((ev: { candidate?: { candidate: string; sdpMid?: string | null; sdpMLineIndex?: number | null } | null }) => void) | null;
+  ontrack?: ((ev: { streams?: RtcMediaStreamLike[] }) => void) | null;
   onconnectionstatechange?: (() => void) | null;
   connectionState?: string;
 };
@@ -75,6 +82,7 @@ function loadWebRtc(): RtcModule | null {
 export class SeyruWebRtcSession {
   private pc: RtcPeerConnectionLike | null = null;
   private stream: RtcMediaStreamLike | null = null;
+  private remoteStreamUrl = '';
   private statsTimer: ReturnType<typeof setInterval> | null = null;
   private qualityCtrl: AdaptiveQualityController;
   private routeId: string;
@@ -135,6 +143,15 @@ export class SeyruWebRtcSession {
     for (const track of stream.getTracks()) {
       pc.addTrack(track, stream);
     }
+    const localUrl = typeof stream.toURL === 'function' ? stream.toURL() : '';
+    this.callbacks.onStreamChanged?.({ localUrl, remoteUrl: this.remoteStreamUrl });
+    pc.ontrack = (ev) => {
+      const remote = ev.streams && ev.streams[0];
+      if (remote && typeof remote.toURL === 'function') {
+        this.remoteStreamUrl = remote.toURL();
+        this.callbacks.onStreamChanged?.({ localUrl, remoteUrl: this.remoteStreamUrl });
+      }
+    };
     pc.onicecandidate = (ev) => {
       if (ev.candidate) {
         void this.callbacks

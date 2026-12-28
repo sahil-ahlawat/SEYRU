@@ -5,8 +5,8 @@
 export const en = {
   brand: {
     name: 'seyru',
-    tagline: 'Just between us.',
-    subtitle: 'Private chats with people you invite.\nNo phone number or email.',
+    tagline: 'Direct. Encrypted. Effortless.',
+    subtitle: 'Encrypted direct messaging and calls with your invited contacts.\nNo phone number or email required.',
   },
   onboarding: {
     setupCta: 'Set up this device',
@@ -64,7 +64,7 @@ export const en = {
     cancel: 'Cancel',
   },
   inbox: {
-    title: 'Chats',
+    title: 'Messages',
     guardOn: 'High privacy on',
     guardStandard: 'Device lock on',
     guardMaximum: 'Maximum privacy on',
@@ -109,7 +109,9 @@ export const en = {
     unverifiedStatus: 'Identity changed — reverify required',
     viewerGuardTag: 'Relay-only calls',
     maximumTag: 'Live-only · 60s window',
-    readClearNotice: 'Read messages clear when you leave.',
+    readClearNotice: 'Messages clear after view.',
+    readClear6h: 'Messages clear 6 hours after view.',
+    readClear24h: 'Messages clear 24 hours after view.',
     composerPlaceholder: 'Message',
     sendLabel: 'Send',
     attachLabel: 'Share media',
@@ -138,7 +140,7 @@ export const en = {
     retry: 'Retry',
   },
   media: {
-    sheetTitle: 'Share privately',
+    sheetTitle: 'Share media',
     cameraPhoto: 'Take photo',
     cameraVideo: 'Record short video',
     systemPicker: 'Choose from device picker',

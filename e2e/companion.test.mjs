@@ -159,4 +159,32 @@ test('Standalone PWA crypto, Seyru ID derivation, and low-bandwidth SDP tuning w
   assert.ok(js.includes('retryFailedMediaUpload'), 'failed media uploads must be retryable');
   assert.ok(html.includes('id="btn-lightbox-delete"'), 'lightbox must support media deletion');
   assert.ok(html.includes('id="attach-thumb"'), 'attachment preview must show thumbnail');
+
+  // 12. Snapchat-style disappearing messages (after_view / 6h / 24h), fullscreen video call, corporate copy
+  assert.equal(api.normalizeRetention('6h'), '6h');
+  assert.equal(api.normalizeRetention('24h'), '24h');
+  assert.equal(api.normalizeRetention('other'), 'after_view');
+  const now = 1_700_000_000_000;
+  const msgs = [
+    { id: 'm1', out: false, kind: 'text', text: 'hi', viewedAt: now - 1000 },
+    { id: 'm2', out: false, kind: 'media', once: true, opened: false, viewedAt: now - 1000 },
+    { id: 'm3', out: true, kind: 'text', status: 'failed', text: 'draft', viewedAt: now - 1000 },
+    { id: 'm4', out: false, kind: 'text', text: 'old', viewedAt: now - 7 * 3600_000 },
+    { id: 'm5', out: false, kind: 'text', text: 'very-old', viewedAt: now - 25 * 3600_000 },
+  ];
+  const avLeave = api.filterExpiredMessages(msgs, 'after_view', now, true);
+  assert.equal(JSON.stringify(avLeave.keep.map((m) => m.id)), JSON.stringify(['m2', 'm3']), 'after_view must delete viewed msgs on leave while keeping unopened view-once & failed drafts');
+  const avStay = api.filterExpiredMessages(msgs, 'after_view', now, false);
+  assert.equal(avStay.keep.length, 5, 'after_view must keep messages while still inside chat');
+  const sixH = api.filterExpiredMessages(msgs, '6h', now, true);
+  assert.equal(JSON.stringify(sixH.removed.map((m) => m.id)), JSON.stringify(['m4', 'm5']), '6h mode must delete only msgs viewed >=6h ago');
+  const day = api.filterExpiredMessages(msgs, '24h', now, true);
+  assert.equal(JSON.stringify(day.removed.map((m) => m.id)), JSON.stringify(['m5']), '24h mode must delete only msgs viewed >=24h ago');
+
+  const manifest = file('app.webmanifest');
+  assert.ok(html.includes('id="chat-retention"'), 'retention selector must exist');
+  assert.ok(html.includes('class="call-fullscreen"'), 'video calls must be full-screen');
+  assert.ok(html.includes('id="btn-call-fullscreen"'), 'fullscreen call toggle must exist');
+  assert.ok(!html.includes('Private Messenger') && !manifest.includes('Private Messenger'), 'must use smooth corporate copy instead of Private Messenger');
+  assert.ok(html.includes('Secure Messaging') && manifest.includes('Secure Messaging'), 'manifest and title must use Secure Messaging');
 });

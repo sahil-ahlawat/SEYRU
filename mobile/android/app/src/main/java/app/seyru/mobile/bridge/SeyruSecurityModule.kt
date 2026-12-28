@@ -1283,6 +1283,29 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         return database.listContacts().any { it.routeId == routeId && it.strictestMode == "maximum" }
     }
 
+    private fun normalizeRetention(raw: String?): String =
+        when (raw?.trim()?.lowercase(java.util.Locale.ROOT)) {
+            "6h" -> "6h"
+            "24h" -> "24h"
+            else -> "after_view"
+        }
+
+    private fun saveRetentionMode(master: ByteArray, routeId: String, mode: String) {
+        database.putSealedSignalState(master, "retention_v1:$routeId", normalizeRetention(mode).toByteArray(Charsets.UTF_8))
+    }
+
+    private fun loadRetentionMode(master: ByteArray, routeId: String): String {
+        val raw = database.getUnsealedSignalState(master, "retention_v1:$routeId") ?: return "after_view"
+        return normalizeRetention(String(raw, Charsets.UTF_8))
+    }
+
+    private fun retentionTtlMs(mode: String): Long =
+        when (mode) {
+            "6h" -> 6L * 3600_000L
+            "24h" -> 24L * 3600_000L
+            else -> 0L
+        }
+
     @ReactMethod
     fun openConversation(routeId: String, generation: Double, promise: Promise) {
         val key = requireUnlockedMasterKey(generation, promise) ?: return
@@ -1298,8 +1321,11 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         }
         val now = System.currentTimeMillis()
         database.sweepExpired(now)
+        val retention = loadRetentionMode(key, routeId)
+        val ttl = retentionTtlMs(retention)
         val rows = database.listMessagesForRoute(routeId, now)
         for (row in rows) {
+            if (ttl > 0L && now >= row.createdAtMs + ttl) continue
             val label = if (row.kind == "text") {
                 String(database.unsealBytes(key, row.sealedPayload, row.payloadIv), Charsets.UTF_8)
             } else {
@@ -1315,7 +1341,10 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
         ram.filterValues { it.info.getString("route") == routeId }.keys.forEach { discard(it) }
         activeLiveRoutes.remove(routeId)
         volatileMaxMessages.remove(routeId)
-        database.clearReadIncomingForRoute(routeId)
+        val retention = transientMasterKey?.let { loadRetentionMode(it, routeId) } ?: "after_view"
+        if (retention == "after_view") {
+            database.clearAllForRoute(routeId)
+        }
         promise.resolve(null)
     }
 
@@ -1433,22 +1462,24 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             return
         }
         val liveOnly = isMaximumRoute(routeId)
-        if (liveOnly && kind != "text" && kind != "receipt" && kind != "attachment" && kind != "profile" && kind != "call") {
+        if (liveOnly && kind != "text" && kind != "receipt" && kind != "attachment" && kind != "profile" && kind != "call" && kind != "retention") {
             promise.reject("UNSUPPORTED_LIVE_MEDIA", "Maximum mode allows ephemeral text only")
             return
         }
         try {
+            if (kind == "retention") saveRetentionMode(key, routeId, bodyText)
             val body = if (kind == "attachment") mediaBody(routeId, bodyText, key, false, liveOnly) else bodyText
             val xpKey = loadCrossPairKey(key, routeId)
             val wire = if (xpKey != null) {
                 val me = loadOrCreatePermanentId(key)
                 val caps = requireNotNull(signalEngine.loadRouteCaps(key, routeId))
-                val inner = JSONObject()
+                val innerObj = JSONObject()
                     .put("type", kind)
                     .put("deliveryId", deliveryId)
                     .put("body", body)
                     .put("text", if (kind == "text") body else "")
-                    .toString()
+                if (kind == "retention") innerObj.put("mode", normalizeRetention(body))
+                val inner = innerObj.toString()
                 val ct = SeyruCrossPair.sealBase64(xpKey, inner)
                 val outer = JSONObject()
                     .put("xp", 1)
@@ -1636,13 +1667,14 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
                     innerType == "text" -> inner.optString("text", "")
                     innerType == "profile" -> inner.toString()
                     innerType == "call" -> inner.toString()
+                    innerType == "retention" -> inner.optString("mode", inner.optString("body", "after_view"))
                     innerType == "receipt" -> inner.optString("targetDeliveryId", inner.optString("body", ""))
                     else -> inner.toString()
                 }
-                require(decKind in setOf("text", "receipt", "attachment", "profile", "call"))
+                require(decKind in setOf("text", "receipt", "attachment", "profile", "call", "retention"))
             } else {
                 val dec = signalEngine.decryptIncoming(key, routeId, payloadBase64)
-                require(dec.targetDeliveryId == deliveryId && dec.kind in setOf("text","receipt","attachment","profile","call"))
+                require(dec.targetDeliveryId == deliveryId && dec.kind in setOf("text","receipt","attachment","profile","call","retention"))
                 decKind = dec.kind
                 decBody = dec.bodyText
             }
@@ -1651,6 +1683,13 @@ class SeyruSecurityModule(private val reactContext: ReactApplicationContext) :
             val res = Arguments.createMap().apply {
                 putBoolean("handled", true)
                 putString("routeId", effectiveRouteId)
+            }
+            if (decKind == "retention") {
+                val modeVal = normalizeRetention(decBody)
+                saveRetentionMode(key, effectiveRouteId, modeVal)
+                res.putString("retentionMode", modeVal)
+                promise.resolve(res)
+                return
             }
             if (decKind == "call") {
                 res.putString("callSignal", decBody)

@@ -729,7 +729,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
     }
 
     private func loadOrCreatePermanentId(master: Data, db: SeyruDatabase) throws -> [String: Any] {
-        if let raw = db.getUnsealedSignalState(masterKey: master, stateKey: "my_permanent_id_v1"),
+        if let raw = try? db.getUnsealedSignalState(masterKey: master, stateKey: "my_permanent_id_v1"),
            let obj = (try? JSONSerialization.jsonObject(with: raw)) as? [String: Any] {
             return obj
         }
@@ -848,7 +848,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                     mode: mode,
                     afterSeq: 0
                 ))
-                db.upsertContact(routeId: localRouteId, localAlias: alias, peerIdentityFp: SeyruCrossPair.sha256Hex(peerPubB64), strictestMode: mode, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
+                db.upsertContact(routeId: localRouteId, alias: alias, fp: SeyruCrossPair.sha256Hex(peerPubB64), mode: mode, nowMs: Int64(Date().timeIntervalSince1970 * 1000))
                 let knockInnerObj: [String: String] = [
                     "type": "xpair",
                     "routeId": localRouteId,
@@ -870,7 +870,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                 return
             }
             if op == "xp_delete_info" {
-                guard let raw = db.getUnsealedSignalState(masterKey: master, stateKey: "my_permanent_id_v1"),
+                guard let raw = try? db.getUnsealedSignalState(masterKey: master, stateKey: "my_permanent_id_v1"),
                       let me = try JSONSerialization.jsonObject(with: raw) as? [String: Any],
                       let core = me["core"] as? String else {
                     resolve("")
@@ -1103,6 +1103,32 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         return database?.listContacts().contains(where: { $0.routeId == routeId && $0.strictestMode == "maximum" }) ?? false
     }
 
+    private func normalizeRetention(_ raw: String?) -> String {
+        switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "6h": return "6h"
+        case "24h": return "24h"
+        default: return "after_view"
+        }
+    }
+
+    private func saveRetentionMode(master: Data, routeId: String, mode: String) {
+        try? database?.putSealedSignalState(masterKey: master, stateKey: "retention_v1:\(routeId)", plaintext: Data(normalizeRetention(mode).utf8))
+    }
+
+    private func loadRetentionMode(master: Data, routeId: String) -> String {
+        guard let raw = try? database?.getUnsealedSignalState(masterKey: master, stateKey: "retention_v1:\(routeId)"),
+              let s = String(data: raw, encoding: .utf8) else { return "after_view" }
+        return normalizeRetention(s)
+    }
+
+    private func retentionTtlMs(_ mode: String) -> Int64 {
+        switch mode {
+        case "6h": return 6 * 3_600_000
+        case "24h": return 24 * 3_600_000
+        default: return 0
+        }
+    }
+
     @objc
     public func openConversation(
         _ routeId: String,
@@ -1119,7 +1145,10 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
         database?.sweepExpired(nowMs: nowMs)
-        let rows = database?.listMessages(routeId: routeId, nowMs: nowMs) ?? []
+        let ttl = retentionTtlMs(loadRetentionMode(master: key, routeId: routeId))
+        let rows = (database?.listMessages(routeId: routeId, nowMs: nowMs) ?? []).filter { row in
+            ttl == 0 || nowMs < row.createdAtMs + ttl
+        }
         let mapped = rows.map { row -> [String: Any] in
             var label: String?
             if row.kind == "text", let pt = try? database?.unseal(masterKey: key, combined: row.sealedPayload) {
@@ -1140,7 +1169,10 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         for id in liveIds { discard(id) }
         activeLiveRoutes.remove(routeId)
         volatileMaxMessages.removeValue(forKey: routeId)
-        database?.clearReadIncoming(routeId: routeId)
+        let retention = transientMasterKey.map { loadRetentionMode(master: $0, routeId: routeId) } ?? "after_view"
+        if retention == "after_view" {
+            database?.clearAllForRoute(routeId: routeId)
+        }
         resolve(nil)
     }
 
@@ -1262,26 +1294,28 @@ public final class SeyruSecurityModule: RCTEventEmitter {
             return
         }
         let liveOnly = isMaximumRoute(routeId)
-        if liveOnly && kind != "text" && kind != "receipt" && kind != "attachment" && kind != "profile" && kind != "call" {
+        if liveOnly && kind != "text" && kind != "receipt" && kind != "attachment" && kind != "profile" && kind != "call" && kind != "retention" {
             reject("UNSUPPORTED_LIVE_MEDIA", "Maximum mode allows ephemeral text only", nil)
             return
         }
         do {
+            if kind == "retention" { saveRetentionMode(master: key, routeId: routeId, mode: bodyText) }
             let body = kind == "attachment" ? try mediaBody(routeId, bodyText, key, incoming: false, live: liveOnly) : bodyText
             let wire: EncryptedWireEnvelope
-            if let xpKeyRaw = database?.getUnsealedSignalState(masterKey: key, stateKey: "xpair_key_v1:\(routeId)"),
+            if let xpKeyRaw = try? database?.getUnsealedSignalState(masterKey: key, stateKey: "xpair_key_v1:\(routeId)"),
                let xpKeyStr = String(data: xpKeyRaw, encoding: .utf8),
                let xpKey = Data(base64Encoded: xpKeyStr),
                let db = database,
                let caps = engine.loadRouteCaps(masterKey: key, routeId: routeId) {
                 let me = try loadOrCreatePermanentId(master: key, db: db)
                 let myPub = me["pubB64"] as? String ?? ""
-                let innerObj: [String: String] = [
+                var innerObj: [String: String] = [
                     "type": kind,
                     "deliveryId": deliveryId,
                     "body": body,
                     "text": kind == "text" ? body : "",
                 ]
+                if kind == "retention" { innerObj["mode"] = normalizeRetention(body) }
                 let innerJson = String(decoding: try JSONSerialization.data(withJSONObject: innerObj), as: UTF8.self)
                 let ct = try SeyruCrossPair.sealBase64(key32: xpKey, plaintextUtf8: innerJson)
                 let outerData = try JSONSerialization.data(withJSONObject: ["xp": 1, "fromPub": myPub, "ct": ct])
@@ -1452,10 +1486,10 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                 let me = try loadOrCreatePermanentId(master: key, db: db)
                 let myPub = me["pubB64"] as? String ?? ""
                 let myPriv = me["privB64"] as? String ?? ""
-                let mappedRoute = db.getUnsealedSignalState(masterKey: key, stateKey: "xpair_pub_v1:\(fromPub)")
+                let mappedRoute = (try? db.getUnsealedSignalState(masterKey: key, stateKey: "xpair_pub_v1:\(fromPub)"))
                     .flatMap { String(data: $0, encoding: .utf8) }
                 let storedKey: Data? = (mappedRoute ?? Optional(routeId)).flatMap { rid in
-                    db.getUnsealedSignalState(masterKey: key, stateKey: "xpair_key_v1:\(rid)")
+                    (try? db.getUnsealedSignalState(masterKey: key, stateKey: "xpair_key_v1:\(rid)"))
                         .flatMap { String(data: $0, encoding: .utf8) }
                         .flatMap { Data(base64Encoded: $0) }
                 }
@@ -1481,16 +1515,18 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                         mode: modeStr,
                         afterSeq: 0
                     ))
-                    db.upsertContact(routeId: peerRouteId, localAlias: peerName, peerIdentityFp: SeyruCrossPair.sha256Hex(fromPub), strictestMode: modeStr, nowMs: nowMs)
+                    db.upsertContact(routeId: peerRouteId, alias: peerName, fp: SeyruCrossPair.sha256Hex(fromPub), mode: modeStr, nowMs: nowMs)
                     if isMax { volatileReplayIds.insert(replayKey) }
                     else { db.recordReplayMarker(marker: replayKey, expiresAtMs: nowMs + 48 * 60 * 60_000) }
                     resolve(["handled": true, "profileUpdatedRouteId": peerRouteId])
                     return
                 }
                 if let mappedRoute = mappedRoute { effectiveRouteId = mappedRoute }
-                guard ["text", "receipt", "attachment", "profile", "call"].contains(innerType) else { throw invalid }
+                guard ["text", "receipt", "attachment", "profile", "call", "retention"].contains(innerType) else { throw invalid }
                 decKind = innerType
-                if let b = inner["body"] as? String, !b.isEmpty {
+                if innerType == "retention" {
+                    decBody = inner["mode"] as? String ?? inner["body"] as? String ?? "after_view"
+                } else if let b = inner["body"] as? String, !b.isEmpty {
                     decBody = b
                 } else if innerType == "text" {
                     decBody = inner["text"] as? String ?? ""
@@ -1501,12 +1537,18 @@ public final class SeyruSecurityModule: RCTEventEmitter {
                 }
             } else {
                 let dec = try engine.decryptIncoming(masterKey: key, routeId: routeId, envelopeBase64: payloadBase64)
-                guard dec.targetDeliveryId == deliveryId, ["text","receipt","attachment","profile","call"].contains(dec.kind) else { throw invalid }
+                guard dec.targetDeliveryId == deliveryId, ["text","receipt","attachment","profile","call","retention"].contains(dec.kind) else { throw invalid }
                 decKind = dec.kind
                 decBody = dec.bodyText
             }
             if isMax { volatileReplayIds.insert(replayKey) }
             else { database?.recordReplayMarker(marker:replayKey, expiresAtMs:nowMs + 48 * 60 * 60_000) }
+            if decKind == "retention" {
+                let modeVal = normalizeRetention(decBody)
+                saveRetentionMode(master: key, routeId: effectiveRouteId, mode: modeVal)
+                resolve(["handled": true, "routeId": effectiveRouteId, "retentionMode": modeVal])
+                return
+            }
             if decKind == "call" {
                 resolve(["handled": true, "routeId": effectiveRouteId, "callSignal": decBody])
                 return
@@ -1630,7 +1672,7 @@ public final class SeyruSecurityModule: RCTEventEmitter {
         let allCaps = engine.listAllRouteCaps(masterKey: key)
         var subs: [[String: Any]] = []
         var seen = Set<String>()
-        let meObj: [String: Any]? = database?.getUnsealedSignalState(masterKey: key, stateKey: "my_permanent_id_v1")
+        let meObj: [String: Any]? = (try? database?.getUnsealedSignalState(masterKey: key, stateKey: "my_permanent_id_v1"))
             .flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
         let inboxRoute = meObj?["inboxRouteId"] as? String ?? ""
         let inboxRead = meObj?["inboxReadCap"] as? String ?? ""

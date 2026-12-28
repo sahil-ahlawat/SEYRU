@@ -154,6 +154,8 @@ export function ChatScreen({
             style={styles.flex}
           >
             <Text
+              numberOfLines={1}
+              ellipsizeMode="tail"
               style={[
                 styles.trustSub,
                 contact.identityChanged ? styles.dangerText : undefined,
@@ -391,9 +393,10 @@ const styles = StyleSheet.create({
   },
   retentionRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
-    gap: tokens.space.sm,
+    gap: tokens.space.xs,
     paddingVertical: tokens.space.xs,
   },
   retentionPills: {

@@ -10,11 +10,11 @@
   const MAX_FILE_BYTES = 8 * 1024 * 1024;
   const CHUNK_BYTES = 512 * 1024;
   const QUALITY_PROFILES = {
-    ultra_low_audio: { label: 'Ultra-low audio', audioOnly: true, opus: 8000, ptime: 60, w: 0, h: 0, fps: 0, bps: 0 },
-    low_audio: { label: 'Audio saver (16 kbps)', audioOnly: true, opus: 16000, ptime: 40, w: 0, h: 0, fps: 0, bps: 0 },
-    saver_video: { label: 'Data saver (180p)', audioOnly: false, opus: 24000, ptime: 40, w: 320, h: 180, fps: 10, bps: 140000 },
-    balanced_video: { label: 'Balanced (360p)', audioOnly: false, opus: 32000, ptime: 20, w: 640, h: 360, fps: 18, bps: 420000 },
-    hd_video: { label: 'HD (720p)', audioOnly: false, opus: 48000, ptime: 20, w: 1280, h: 720, fps: 24, bps: 1100000 },
+    ultra_low_audio: { label: 'Ultra-low audio', audioOnly: true, opus: 24000, ptime: 20, w: 0, h: 0, fps: 0, bps: 0 },
+    low_audio: { label: 'Audio (32 kbps)', audioOnly: true, opus: 32000, ptime: 20, w: 0, h: 0, fps: 0, bps: 0 },
+    saver_video: { label: 'Data saver (180p)', audioOnly: false, opus: 32000, ptime: 20, w: 320, h: 180, fps: 10, bps: 140000 },
+    balanced_video: { label: 'Balanced (360p)', audioOnly: false, opus: 40000, ptime: 20, w: 640, h: 360, fps: 18, bps: 420000 },
+    hd_video: { label: 'HD (720p)', audioOnly: false, opus: 64000, ptime: 20, w: 1280, h: 720, fps: 24, bps: 1100000 },
   };
 
   const $ = (id) => document.getElementById(id);
@@ -693,8 +693,9 @@
         $('chat-active').hidden = false;
         renderAvatar($('peer-avatar'), c.alias, c.peerPhoto);
         $('peer-name').textContent = c.alias;
-        $('peer-sub').textContent = c.peerName && c.peerName !== c.alias ? `~${c.peerName} · Encrypted` : 'End-to-end encrypted';
+        $('peer-sub').textContent = c.peerName && c.peerName !== c.alias ? `~${c.peerName} · Encrypted` : 'Encrypted';
         if ($('chat-retention')) $('chat-retention').value = normalizeRetention(c.retention);
+        if ($('retention-label')) $('retention-label').textContent = retentionLabel(normalizeRetention(c.retention));
         renderMessages(c);
         return;
       }
@@ -851,10 +852,7 @@
   function renderMessages(c) {
     const box = $('messages');
     box.replaceChildren();
-    const rBanner = document.createElement('div');
-    rBanner.className = 'retention-banner';
-    rBanner.textContent = retentionLabel(normalizeRetention(c.retention));
-    box.append(rBanner);
+    if ($('retention-label')) $('retention-label').textContent = retentionLabel(normalizeRetention(c.retention));
     if (activeRoute === c.routeId && (typeof document === 'undefined' || document.visibilityState === 'visible')) {
       if (markChatMessagesViewed(c)) saveState();
     }
@@ -1915,7 +1913,20 @@
     const p = QUALITY_PROFILES[stageKey] || QUALITY_PROFILES.balanced_video;
     return sdp.split(/\r?\n/).map((line) => {
       if (line.startsWith('a=fmtp:') && line.includes('minptime=')) {
-        return `${line.split(' ')[0]} minptime=${p.ptime};useinbandfec=1;usedtx=1;stereo=0;cbr=0;maxaveragebitrate=${p.opus}`;
+        const spIdx = line.indexOf(' ');
+        const prefix = line.slice(0, spIdx);
+        const kv = new Map();
+        for (const part of line.slice(spIdx + 1).split(';')) {
+          const eq = part.indexOf('=');
+          if (eq > 0) kv.set(part.slice(0, eq).trim(), part.slice(eq + 1).trim());
+        }
+        // Keep DTX OFF and natural 10/20ms Opus framing to eliminate robotic/chirping audio artifacts.
+        kv.set('minptime', '10');
+        kv.set('useinbandfec', '1');
+        kv.set('usedtx', '0');
+        kv.set('stereo', '0');
+        kv.set('maxaveragebitrate', String(p.opus));
+        return `${prefix} ${Array.from(kv.entries()).map(([k, v]) => `${k}=${v}`).join(';')}`;
       }
       if (line.startsWith('b=AS:') && !p.audioOnly) return `b=AS:${Math.round(p.bps / 1000)}`;
       return line;
@@ -1982,7 +1993,15 @@
       bearer: routes.myReadCap,
       body: { routeId: routes.myRouteId, callId },
     });
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: video ? { width: { ideal: 640 }, height: { ideal: 360 } } : false });
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        channelCount: 1,
+      },
+      video: video ? { width: { ideal: 640 }, height: { ideal: 360 } } : false,
+    });
     const turnCred = extractTurnCredential(turn);
     const iceServer = turnCred
       ? { urls: turn.uris, username: turn.username, credential: turnCred }
@@ -1995,9 +2014,17 @@
     callState.stream = stream;
     callState.routes = routes;
     stream.getTracks().forEach((t) => pc.addTrack(t, stream));
-    $('local-video').srcObject = stream;
+    const localEl = $('local-video');
+    localEl.muted = true;
+    localEl.volume = 0;
+    localEl.srcObject = stream;
     pc.ontrack = (ev) => {
-      if (ev.streams && ev.streams[0]) $('remote-video').srcObject = ev.streams[0];
+      if (ev.streams && ev.streams[0]) {
+        const remoteEl = $('remote-video');
+        remoteEl.volume = 1;
+        remoteEl.srcObject = ev.streams[0];
+        remoteEl.play?.().catch(() => undefined);
+      }
     };
     pc.onicecandidate = (ev) => {
       if (ev.candidate) sendEnvelope(c, { type: 'call', action: 'ice', callId, candidate: ev.candidate }, true, 'call').catch(() => undefined);

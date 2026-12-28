@@ -184,7 +184,7 @@ describe('WebRTC calling optimization & optional Standard direct P2P gate', () =
       'a=candidate:2 1 udp 41885439 198.51.100.9 59000 typ relay raddr 203.0.113.5',
     ].join('\r\n');
     const tuned = tuneCallSDP(rawSdp, true);
-    expect(tuned).toContain('usedtx=1');
+    expect(tuned).toContain('usedtx=0');
     expect(tuned).toContain('maxaveragebitrate=32000');
     expect(tuned).toContain('b=AS:600');
     expect(tuned).not.toContain('typ host');

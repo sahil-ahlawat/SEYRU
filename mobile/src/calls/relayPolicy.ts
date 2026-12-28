@@ -270,7 +270,7 @@ export function tuneCallSDP(sdp: string, relayOnly = true): string {
     if (line.startsWith('a=fmtp:') && line.includes('minptime=')) {
       let next = line;
       if (!next.includes('usedtx=')) {
-        next += ';usedtx=1';
+        next += ';usedtx=0';
       }
       if (!next.includes('maxaveragebitrate=')) {
         next += `;maxaveragebitrate=${ADAPTIVE_VIDEO_PROFILE.opusMaxAverageBitrateBps}`;

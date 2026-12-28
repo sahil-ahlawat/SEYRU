@@ -48,8 +48,9 @@ test('Standalone PWA crypto, Seyru ID derivation, and low-bandwidth SDP tuning w
     'm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=fmtp:111 minptime=10;useinbandfec=1\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nb=AS:1200',
     'saver_video',
   );
-  assert.match(tuned, /usedtx=1/);
-  assert.match(tuned, /maxaveragebitrate=24000/);
+  assert.match(tuned, /usedtx=0/);
+  assert.match(tuned, /useinbandfec=1/);
+  assert.match(tuned, /maxaveragebitrate=32000/);
   assert.match(tuned, /b=AS:140/);
 
   // 4. QR canvas rendering actually draws dark modules via window.QRCode (never blank white square)
@@ -183,6 +184,7 @@ test('Standalone PWA crypto, Seyru ID derivation, and low-bandwidth SDP tuning w
 
   const manifest = file('app.webmanifest');
   assert.ok(html.includes('id="chat-retention"'), 'retention selector must exist');
+  assert.ok(html.includes('class="chat-subbar"'), 'retention selector must live in dedicated subbar to avoid header overlap');
   assert.ok(html.includes('class="call-fullscreen"'), 'video calls must be full-screen');
   assert.ok(html.includes('id="btn-call-fullscreen"'), 'fullscreen call toggle must exist');
   assert.ok(!html.includes('Private Messenger') && !manifest.includes('Private Messenger'), 'must use smooth corporate copy instead of Private Messenger');

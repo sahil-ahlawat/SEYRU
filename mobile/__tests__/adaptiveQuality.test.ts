@@ -54,11 +54,11 @@ describe('Multi-stage adaptive call quality engine', () => {
     expect(capped.videoPausedForBandwidth).toBe(true);
   });
 
-  test('builds Opus DTX/FEC fmtp, sender params, and rewrites SDP cleanly', () => {
+  test('builds glitch-free Opus fmtp (DTX off, FEC on), sender params, and rewrites SDP cleanly', () => {
     const low = getQualityProfile('ultra_low_audio');
-    expect(buildOpusFmtp(low)).toContain('usedtx=1');
+    expect(buildOpusFmtp(low)).toContain('usedtx=0');
     expect(buildOpusFmtp(low)).toContain('useinbandfec=1');
-    expect(buildOpusFmtp(low)).toContain('maxaveragebitrate=8000');
+    expect(buildOpusFmtp(low)).toContain('maxaveragebitrate=24000');
     expect(buildVideoSenderParams(low).active).toBe(false);
 
     const sampleSdp = [
@@ -70,8 +70,8 @@ describe('Multi-stage adaptive call quality engine', () => {
       'b=AS:1200',
     ].join('\r\n');
     const tuned = tuneSdpForStage(sampleSdp, getQualityProfile('saver_video'));
-    expect(tuned).toContain('maxaveragebitrate=24000');
-    expect(tuned).toContain('a=ptime:40');
+    expect(tuned).toContain('maxaveragebitrate=32000');
+    expect(tuned).toContain('a=ptime:20');
     expect(tuned).toContain('b=AS:140');
   });
 });

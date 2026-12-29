@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -36,13 +37,27 @@ export function ScreenShell({
   softNotice,
   children,
 }: ScreenShellProps): React.JSX.Element {
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, () => setKeyboardVisible(true));
+    const hideSub = Keyboard.addListener(hideEvent, () => setKeyboardVisible(false));
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
+
   return (
-    <SafeAreaView style={styles.safe} edges={['top', 'right', 'bottom', 'left']}>
+    <SafeAreaView
+      style={styles.safe}
+      edges={keyboardVisible ? ['top', 'right', 'left'] : ['top', 'right', 'bottom', 'left']}
+    >
       <StatusBar barStyle="light-content" backgroundColor={tokens.colors.ink} />
-      <KeyboardAvoidingView
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.root}
-      >
+      <View style={[styles.root, keyboardVisible ? styles.rootKeyboardOpen : undefined]}>
+        {/* Header stays pinned at the top — never pushed up when the keyboard opens */}
         <View style={styles.topBar}>
           <View style={styles.leftRow}>
             {onBack ? (
@@ -124,8 +139,14 @@ export function ScreenShell({
           </View>
         ) : null}
 
-        <View style={styles.body}>{children}</View>
-      </KeyboardAvoidingView>
+        {/* Only the body shrinks/lifts above the keyboard so the header stays fixed */}
+        <KeyboardAvoidingView
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          style={styles.body}
+        >
+          {children}
+        </KeyboardAvoidingView>
+      </View>
     </SafeAreaView>
   );
 }
@@ -139,7 +160,11 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingHorizontal: tokens.space.lg,
     paddingBottom: tokens.space.base,
-    gap: tokens.space.md,
+    gap: tokens.space.sm,
+  },
+  rootKeyboardOpen: {
+    paddingBottom: tokens.space.xs,
+    gap: tokens.space.xs,
   },
   topBar: {
     minHeight: tokens.touchMin,

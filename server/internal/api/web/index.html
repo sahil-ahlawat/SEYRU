@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover,interactive-widget=resizes-content">
 <meta name="theme-color" content="#071719">
 <meta name="referrer" content="no-referrer">
 <title>Seyru · Secure Messaging</title>
@@ -112,7 +112,7 @@
           <button id="btn-attach" class="icon-flat" title="Attach file or photo" aria-label="Attach">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
           </button>
-          <input id="msg-input" placeholder="Message" maxlength="4000" autocomplete="off" spellcheck="false">
+          <input id="msg-input" placeholder="Message" maxlength="4000" autocomplete="off" autocorrect="off" autocapitalize="sentences" spellcheck="false" enterkeyhint="send">
           <button id="btn-mic" class="icon-flat" title="Record voice note" aria-label="Record voice note">Mic</button>
         </div>
         <button id="btn-send" class="send-circle" aria-label="Send message" title="Send">

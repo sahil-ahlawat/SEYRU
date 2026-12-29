@@ -688,6 +688,8 @@
     if (activeRoute) {
       const c = state.contacts.find((x) => x.routeId === activeRoute);
       if (c) {
+        const msgInputEl = $('msg-input');
+        const wasInputFocused = document.activeElement === msgInputEl;
         $('app').classList.add('chat-open');
         $('chat-empty').hidden = true;
         $('chat-active').hidden = false;
@@ -697,6 +699,10 @@
         if ($('chat-retention')) $('chat-retention').value = normalizeRetention(c.retention);
         if ($('retention-label')) $('retention-label').textContent = retentionLabel(normalizeRetention(c.retention));
         renderMessages(c);
+        // Never let incoming message updates steal focus / close the keyboard
+        if (wasInputFocused && document.activeElement !== msgInputEl) {
+          try { msgInputEl.focus({ preventScroll: true }); } catch { msgInputEl.focus(); }
+        }
         return;
       }
     }
@@ -2271,6 +2277,8 @@
       const text = $('msg-input').value.trim();
       if (!text) return;
       $('msg-input').value = '';
+      // Dismiss mobile keyboard after sending so user sees full chat immediately
+      $('msg-input').blur();
       const msgObj = { type: 'text', text };
       const local = { id: '', out: true, kind: 'text', text, status: 'sending', ts: Date.now() };
       c.messages = c.messages || [];
@@ -2540,11 +2548,44 @@
     };
   }
 
+  function setupViewportKeyboardSync() {
+    if (typeof window === 'undefined') return;
+    let baselineHeight = window.innerHeight || 0;
+    const applyViewport = () => {
+      const vv = window.visualViewport;
+      const vvh = Math.round(vv ? vv.height : window.innerHeight);
+      if (vvh <= 0) return;
+      if (!document.activeElement || document.activeElement.tagName !== 'INPUT') {
+        if (vvh > baselineHeight) baselineHeight = vvh;
+      }
+      if (baselineHeight <= 0) baselineHeight = window.innerHeight || vvh;
+      const kbOpen = (baselineHeight - vvh) > 120;
+      document.documentElement.style.setProperty('--vvh', `${vvh}px`);
+      document.body.classList.toggle('kb-open', kbOpen);
+      if (kbOpen) {
+        try { window.scrollTo(0, 0); } catch {}
+        const box = $('messages');
+        if (box) box.scrollTop = box.scrollHeight;
+      }
+    };
+    applyViewport();
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', applyViewport);
+      window.visualViewport.addEventListener('scroll', () => {
+        if (document.body.classList.contains('kb-open')) {
+          try { window.scrollTo(0, 0); } catch {}
+        }
+      });
+    }
+    window.addEventListener('resize', applyViewport);
+  }
+
   function boot() {
     state = loadState();
     requestPersistentStorage();
     if (state) sweepAllContacts(true);
     wire();
+    setupViewportKeyboardSync();
     const qsChat = new URLSearchParams(location.search || '').get('chat');
     if (qsChat && state?.contacts?.some((x) => x.routeId === qsChat)) {
       activeRoute = qsChat;

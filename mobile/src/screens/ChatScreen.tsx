@@ -1,10 +1,12 @@
 import type { SeyruSyncCoordinator } from '../api/syncCoordinator';
 import { MediaShareScreen } from './MediaShareScreen';
 import { BrowserLink } from './BrowserLink';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   FlatList,
+  Keyboard,
   Modal,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -100,6 +102,30 @@ export function ChatScreen({
   onDismissError,
 }: ChatScreenProps): React.JSX.Element {
   const [confirmMediaHandle, setConfirmMediaHandle] = useState<string | null>(null);
+  const [keyboardVisible, setKeyboardVisible] = useState(false);
+  const composerRef = useRef<TextInput | null>(null);
+  const listRef = useRef<FlatList<OpaqueMessageHandle> | null>(null);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, () => setKeyboardVisible(true));
+    const hideSub = Keyboard.addListener(hideEvent, () => setKeyboardVisible(false));
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
+
+  const handleSendText = () => {
+    if (contact.blocked || contact.identityChanged || draft.trim().length === 0) {
+      return;
+    }
+    onSendText();
+    // Dismiss keyboard after sending (WhatsApp-style), without affecting incoming messages
+    composerRef.current?.blur();
+    Keyboard.dismiss();
+  };
 
   const [pick, setPick] = useState(0);
   const trustLine = contact.identityChanged
@@ -145,31 +171,33 @@ export function ChatScreen({
       }
     >
       <View style={styles.root}>
-        <View style={styles.trustRow}>
-          <Avatar alias={contact.localAlias} photoUri={contact.peerPhotoDataUri} size={30} />
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={trustLine}
-            onPress={onOpenContactDetails}
-            style={styles.flex}
-          >
-            <Text
-              numberOfLines={1}
-              ellipsizeMode="tail"
-              style={[
-                styles.trustSub,
-                contact.identityChanged ? styles.dangerText : undefined,
-              ]}
-              allowFontScaling
-              maxFontSizeMultiplier={1.8}
+        {!keyboardVisible ? (
+          <View style={styles.trustRow}>
+            <Avatar alias={contact.localAlias} photoUri={contact.peerPhotoDataUri} size={30} />
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={trustLine}
+              onPress={onOpenContactDetails}
+              style={styles.flex}
             >
-              {contact.peerDisplayName && contact.peerDisplayName !== contact.localAlias
-                ? `~${contact.peerDisplayName} · ${trustLine}`
-                : trustLine}
-            </Text>
-          </Pressable>
-        </View>
-        {mode === 'standard' && contact.strictestMode === 'standard' && contact.verified && !contact.identityChanged && !contact.blocked ? (
+              <Text
+                numberOfLines={1}
+                ellipsizeMode="tail"
+                style={[
+                  styles.trustSub,
+                  contact.identityChanged ? styles.dangerText : undefined,
+                ]}
+                allowFontScaling
+                maxFontSizeMultiplier={1.8}
+              >
+                {contact.peerDisplayName && contact.peerDisplayName !== contact.localAlias
+                  ? `~${contact.peerDisplayName} · ${trustLine}`
+                  : trustLine}
+              </Text>
+            </Pressable>
+          </View>
+        ) : null}
+        {!keyboardVisible && mode === 'standard' && contact.strictestMode === 'standard' && contact.verified && !contact.identityChanged && !contact.blocked ? (
           <BrowserLink key={contact.routeId + generation} generation={generation} messages={messages} onDraft={onChangeDraft} draft={draft} />
         ) : null}
 
@@ -181,50 +209,55 @@ export function ChatScreen({
           <Banner message={en.inbox.offlineBanner} tone="warning" />
         ) : null}
 
-        <View style={styles.retentionRow}>
-          <Text style={styles.readClearNotice} allowFontScaling maxFontSizeMultiplier={1.8}>
-            {retentionMode === '6h'
-              ? en.chat.readClear6h
-              : retentionMode === '24h'
-                ? en.chat.readClear24h
-                : en.chat.readClearNotice}
-          </Text>
-          {onChangeRetention ? (
-            <View style={styles.retentionPills}>
-              {([
-                ['after_view', 'View'],
-                ['6h', '6h'],
-                ['24h', '24h'],
-              ] as const).map(([id, lbl]) => {
-                const active = retentionMode === id;
-                return (
-                  <Pressable
-                    key={id}
-                    testID={`retention-${id}`}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: active }}
-                    onPress={() => onChangeRetention(id)}
-                    style={[styles.retentionChip, active ? styles.retentionChipActive : undefined]}
-                  >
-                    <Text style={[styles.retentionChipText, active ? styles.retentionChipTextActive : undefined]}>
-                      {lbl}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
-          ) : null}
-        </View>
+        {!keyboardVisible ? (
+          <View style={styles.retentionRow}>
+            <Text style={styles.readClearNotice} allowFontScaling maxFontSizeMultiplier={1.8}>
+              {retentionMode === '6h'
+                ? en.chat.readClear6h
+                : retentionMode === '24h'
+                  ? en.chat.readClear24h
+                  : en.chat.readClearNotice}
+            </Text>
+            {onChangeRetention ? (
+              <View style={styles.retentionPills}>
+                {([
+                  ['after_view', 'View'],
+                  ['6h', '6h'],
+                  ['24h', '24h'],
+                ] as const).map(([id, lbl]) => {
+                  const active = retentionMode === id;
+                  return (
+                    <Pressable
+                      key={id}
+                      testID={`retention-${id}`}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: active }}
+                      onPress={() => onChangeRetention(id)}
+                      style={[styles.retentionChip, active ? styles.retentionChipActive : undefined]}
+                    >
+                      <Text style={[styles.retentionChipText, active ? styles.retentionChipTextActive : undefined]}>
+                        {lbl}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            ) : null}
+          </View>
+        ) : null}
 
         <FlatList
+          ref={listRef}
           data={messages}
           keyExtractor={(item) => item.messageHandle}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          keyboardDismissMode="none"
           initialNumToRender={16}
           maxToRenderPerBatch={10}
           windowSize={7}
-          removeClippedSubviews
+          onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
           renderItem={({ item }) => {
             const isOut = item.direction === 'out';
             const isMedia = item.kind !== 'text';
@@ -305,15 +338,24 @@ export function ChatScreen({
             />
           ) : null}
           <TextInput
+            ref={composerRef}
             testID="chat-composer-input"
             value={draft}
             onChangeText={onChangeDraft}
             placeholder={en.chat.composerPlaceholder}
             placeholderTextColor={tokens.colors.muted}
             multiline
+            maxLength={4000}
             autoComplete="off"
             autoCorrect={false}
+            spellCheck={false}
+            textContentType="none"
             importantForAutofill="no"
+            keyboardAppearance="dark"
+            disableFullscreenUI
+            returnKeyType="send"
+            submitBehavior="blurAndSubmit"
+            onSubmitEditing={handleSendText}
             editable={!contact.blocked && !contact.identityChanged}
             style={styles.composerInput}
           />
@@ -327,7 +369,7 @@ export function ChatScreen({
               contact.identityChanged ||
               draft.trim().length === 0
             }
-            onPress={onSendText}
+            onPress={handleSendText}
           />
         </View>
       </View>
@@ -480,28 +522,32 @@ const styles = StyleSheet.create({
   },
   composerRow: {
     flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: tokens.space.sm,
+    alignItems: 'center',
+    gap: tokens.space.xs,
     paddingTop: tokens.space.xs,
   },
   iconBtn: {
-    width: tokens.touchMin,
+    width: 42,
+    minHeight: 42,
     paddingHorizontal: 0,
   },
   micBtn: {
-    minWidth: 52,
+    minWidth: 46,
+    minHeight: 42,
     paddingHorizontal: 8,
   },
   composerInput: {
     flex: 1,
-    minHeight: tokens.touchMin,
-    maxHeight: 120,
+    minHeight: 42,
+    maxHeight: 88,
     backgroundColor: tokens.colors.surface,
     color: tokens.colors.text,
     borderRadius: tokens.radius.bubble,
-    paddingHorizontal: tokens.space.base,
-    paddingVertical: tokens.space.md,
+    paddingHorizontal: tokens.space.md,
+    paddingVertical: 8,
     fontSize: tokens.type.body,
+    textAlignVertical: 'center',
+    includeFontPadding: false,
   },
   modalBackdrop: {
     flex: 1,

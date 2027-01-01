@@ -23,7 +23,7 @@
     "react-native-webrtc": "124.0.4"
   },
   "devDependencies": {
-    "@babel/core": "7.29.20",
+    "@babel/core": "7.29.21",
     "@babel/preset-env": "7.29.20",
     "@babel/runtime": "7.29.20",
     "@react-native-community/cli": "15.0.1",
